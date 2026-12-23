@@ -1,5 +1,0 @@
-.DS_Store
-node_modules/
-.vercel
-seed-private.sql
-staff-export.json
