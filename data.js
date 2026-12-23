@@ -1,0 +1,49 @@
+// Shared storage for all devices (Upstash Redis, connected through Vercel Storage).
+const SEED = {"s002": {"sid": "OG-002", "un": "Rudro", "name": "S M Suruzzaman Rudro", "email": "smrudro71@gmail.com", "des": "Managing Director", "ph": "+880 1746-443131", "role": "md", "sup": "admin", "pic": "8a99c79cdcfbc3ad8141bf42485e59aa"}, "s003": {"sid": "OG-003", "un": "Masum", "name": "Mostafizur Rahman Masum", "email": "tofaelbd@gmail.com", "des": "Director Business Development", "ph": "+8801805020377", "role": "supervisor", "sup": "s002", "pic": "256ffcbf1a4eecc73be852e88dd3ba69"}, "s010": {"sid": "OG-010", "un": "Tofael", "name": "Md Tofael Hossain", "email": "tofaelbd@gmail.com", "des": "Consultant Procurement and Compliance", "ph": "+8801754808001", "role": "supervisor", "sup": "s002", "pic": "9254e3371728d94c2de485aac6786601"}, "s011": {"sid": "OG-011", "un": "Achol", "name": "Achol Umme Hafsa Ahmed", "email": "tofaelbd@gmail.com", "des": "Executive, Admin", "ph": "+8801335448160", "role": "supervisor", "sup": "s002", "pic": "6b5ebffd734efa61d25030ed3ccb170a"}, "s021": {"sid": "OG-021", "un": "Shahadat", "name": "Shahadat Hossain", "email": "hn.shahadat@gmail.com", "des": "Director Head of Sales and Marketing", "ph": "+8801805020372", "role": "supervisor", "sup": "s002", "pic": "670ab63aea94a286f2208d112381643e"}, "s022": {"sid": "OG-022", "un": "Saiful", "name": "Md Saiful Islam", "email": "tofaelbd@gmail.com", "des": "Assistant Manager, Sales", "ph": "+8801805020376", "role": "team", "sup": "s021", "pic": "6a761060690ffc5055a7b5f823d180ef"}, "s023": {"sid": "OG-023", "un": "Mymona", "name": "Mymona Islam", "email": "tofaelbd@gmail.com", "des": "Executive, Sales", "ph": "+8801805020373", "role": "team", "sup": "s021", "pic": "49a895ff96c894ebfe21bea6e2ac70cf"}, "s024": {"sid": "OG-024", "un": "Priom", "name": "Priom Shamik Rehan", "email": "tofaelbd@gmail.com", "des": "Executive, Sales", "ph": "+880 1709-326755", "role": "team", "sup": "s021", "pic": "c9140a191e6544093eb9f6f751c4bfa4"}, "s025": {"sid": "OG-025", "un": "Mithila", "name": "Nastain Haque Mithila", "email": "tofaelbd@gmail.com", "des": "Executive, Sales", "ph": "+880 1805-020375", "role": "team", "sup": "s021", "pic": "5ee647e21c3c8b8c79ff15a74abb8556"}, "s026": {"sid": "OG-026", "un": "Naznin", "name": "Naznin Soltana", "email": "najninsultana1234@gmail.com", "des": "Executive, Sales", "ph": "+8801687715595", "role": "team", "sup": "s021", "pic": "c3132cac276df6ac2a5d970c90bb9eff"}};
+const OPEN = ['tasks','notes','cred','prof','resets'], ADMIN = ['staff','gallery','text'];
+const URL_ = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;
+const TOKEN = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
+async function redis(...cmd) {
+  const r = await fetch(URL_, { method: 'POST', headers: { Authorization: 'Bearer ' + TOKEN }, body: JSON.stringify(cmd) });
+  const j = await r.json(); if (j.error) throw new Error(j.error); return j.result;
+}
+module.exports = async (req, res) => {
+  const out = (c, o) => { res.statusCode = c; res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(o)); };
+  try {
+    if (!URL_ || !TOKEN) return out(500, { error: 'Storage is not connected in Vercel yet.' });
+    const img = new (require('url').URL)(req.url, 'http://x').searchParams.get('img');
+    if (req.method === 'GET' && img) {
+      const d = await redis('GET', 'img:' + img);
+      if (!d) return out(404, {});
+      res.setHeader('Content-Type', 'image/jpeg'); res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      return res.end(Buffer.from(d.split(',')[1], 'base64'));
+    }
+    if (req.method === 'GET') {
+      let a = await redis('HGETALL', 'ob');
+      if (!a.length) {
+        for (const k in SEED) await redis('HSETNX', 'ob', 'staff/' + k, JSON.stringify(SEED[k]));
+        a = await redis('HGETALL', 'ob');
+      }
+      const all = {};
+      for (let i = 0; i < a.length; i += 2) { const [c, id] = a[i].split('/'); (all[c] = all[c] || {})[id] = JSON.parse(a[i + 1]); }
+      res.setHeader('Cache-Control', 'no-store'); return out(200, all);
+    }
+    const b = typeof req.body === 'string' ? JSON.parse(req.body) : req.body;
+    const pw = process.env.ADMIN_PASSWORD, isAdmin = !!pw && decodeURIComponent(req.headers['x-admin'] || '') === pw;
+    if (b.op === 'login') return isAdmin ? out(200, {}) : out(401, { error: 'Incorrect admin password.' });
+    if (b.op === 'img') {
+      if (!/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(b.data) || b.data.length > 900000) return out(400, { error: 'Image is too large.' });
+      const id = 'img_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+      await redis('SET', 'img:' + id, b.data); return out(200, { id });
+    }
+    if (!OPEN.includes(b.col) && !(isAdmin && ADMIN.includes(b.col))) return out(403, { error: 'Only the Admin can do this.' });
+    const f = b.col + '/' + b.id;
+    if (b.op === 'delete') await redis('HDEL', 'ob', f);
+    else if (b.op === 'set') await redis('HSET', 'ob', f, JSON.stringify(b.data));
+    else {
+      const old = await redis('HGET', 'ob', f); if (!old) return out(404, { error: 'Record not found' });
+      await redis('HSET', 'ob', f, JSON.stringify(Object.assign(JSON.parse(old), b.data)));
+    }
+    out(200, {});
+  } catch (e) { out(500, { error: e.message }); }
+};
