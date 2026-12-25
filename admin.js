@@ -77,7 +77,14 @@
   }, true);
 
   var was;
-  function tick() { var a = isAdmin(); add.style.display = a ? '' : 'none'; bar.style.display = a ? 'flex' : 'none'; if (a !== was) { was = a; if (!a) setMode(''); } drawGallery(); apply(); }
+  function slides() {
+    var sl = $('#sl'), list = [].filter.call(document.querySelectorAll('#gal figure'), function (f) { return f.style.display !== 'none'; }).map(function (f) { return f.querySelector('img').getAttribute('src'); });
+    var now = [].map.call(sl.children, function (i) { return i.getAttribute('src'); });
+    if (!list.length || list.join('|') === now.join('|')) return;
+    sl.innerHTML = '';
+    list.forEach(function (src, n) { var i = el('img', '', sl); i.src = src; i.alt = ''; if (!n) i.className = 'on'; });
+  }
+  function tick() { slides(); var a = isAdmin(); add.style.display = a ? '' : 'none'; bar.style.display = a ? 'flex' : 'none'; if (a !== was) { was = a; if (!a) setMode(''); } drawGallery(); apply(); }
   (async function () {
     db = await claude.use('db'); assets = await claude.use('assets');
     var list = function (s) { return s.docs.map(function (d) { return Object.assign({ id: d.id }, d.data()); }); };
