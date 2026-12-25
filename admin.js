@@ -10,30 +10,49 @@
   var file = document.createElement('input'); file.type = 'file'; file.accept = 'image/*'; file.hidden = true; document.body.appendChild(file);
   file.onchange = function () {
     var f = file.files[0]; if (!f) return; file.value = '';
-    if (editing) { var id = editing; editing = ''; run(assets.upload(f).then(function (r) { return db.doc('gallery/' + id).update({ pic: r.id }); })); return; }
+    if (editing) { var save = editing; editing = ''; run(assets.upload(f).then(function (r) { save({ pic: r.id }); })); return; }
     var c = prompt('Caption for this picture', '') || '';
     run(assets.upload(f).then(function (r) { return db.collection('gallery').add({ pic: r.id, c: c, t: Date.now() }); }));
   };
+  function controls(f, id, cap) {
+    var box = el('div', '', f); box.className = 'gc'; box.onclick = function (e) { e.stopPropagation(); };
+    var save = function (p) { run(db.doc('gallery/' + id).set(Object.assign({}, gal.find(function (g) { return g.id === id; }), p, { id: id }))); };
+    el('button', 'Edit caption', box, function () { var c = prompt('Caption', cap); if (c !== null) save({ c: c }); });
+    el('button', 'Change picture', box, function () { editing = save; file.click(); });
+    el('button', 'Delete', box, function () { if (confirm('Delete this picture?')) { if (id[0] === 'o') save({ hidden: true }); else run(db.doc('gallery/' + id).delete()); } });
+  }
+  var sig = '';
   function drawGallery() {
-    document.querySelectorAll('.gx').forEach(function (e) { e.remove(); });
-    gal.forEach(function (g) {
-      var f = el('figure', '', $('#gal')); f.className = 'gi gx';
+    var root = $('#gal'), own = [].filter.call(root.children, function (f) { return !f.classList.contains('gx'); });
+    var now = JSON.stringify(gal) + isAdmin() + own.length;
+    if (now === sig && root.querySelectorAll('.gc').length >= (isAdmin() ? 1 : 0)) return; sig = now;
+    root.querySelectorAll('.gx,.gc').forEach(function (e) { e.remove(); });
+    own.forEach(function (f) {
+      var img = f.matches('img') ? f : f.querySelector('img'); if (!img) return;
+      if (!f._src) { f._src = img.getAttribute('src'); var fc = f.querySelector('figcaption'); f._cap = fc ? fc.textContent : img.alt; }
+      var id = 'o' + key(f._src), o = gal.find(function (g) { return g.id === id; }) || {};
+      f.style.display = o.hidden ? 'none' : '';
+      img.src = o.pic ? photoUrl(o.pic) : f._src;
+      var cap = o.c !== undefined ? o.c : f._cap, t = f.querySelector('figcaption'); if (t) t.textContent = cap;
+      if (isAdmin()) controls(f, id, cap);
+    });
+    gal.filter(function (g) { return g.id[0] !== 'o'; }).forEach(function (g) {
+      var f = el('figure', '', root); f.className = 'gi gx';
       var i = el('img', '', f); i.src = photoUrl(g.pic); i.alt = g.c; el('figcaption', g.c, f);
       i.onclick = function () { window.open(i.src); };
-      if (isAdmin()) el('button', 'Edit caption', f, function () { var c = prompt('Caption', g.c); if (c !== null) run(db.doc('gallery/' + g.id).update({ c: c })); });
-      if (isAdmin()) el('button', 'Change picture', f, function () { editing = g.id; file.click(); });
-      if (isAdmin()) el('button', 'Remove', f, function () { if (confirm('Remove this picture?')) run(db.doc('gallery/' + g.id).delete()); });
+      if (isAdmin()) controls(f, g.id, g.c);
     });
   }
 
   var bar = el('div', '', document.body); bar.style.cssText = 'position:fixed;left:12px;bottom:12px;z-index:999;display:flex;gap:8px';
   var eb = el('button', 'Edit text', bar, function () { setMode(mode === 'edit' ? '' : 'edit'); });
   var ab = el('button', '+ Add text', bar, function () { setMode(mode === 'add' ? '' : 'add'); });
+  el('button', 'Publish Now', bar, function () { run(obPublish()); });
   function setMode(m) { mode = m; eb.textContent = m === 'edit' ? 'Done editing' : 'Edit text'; ab.textContent = m === 'add' ? 'Click a section…' : '+ Add text'; }
   var key = function (s) { for (var h = 5381, i = 0; i < s.length; i++) h = (h * 33 ^ s.charCodeAt(i)) >>> 0; return 'k' + h; };
   function nodes(root) {
     var w = document.createTreeWalker(root, 4), a = [], n;
-    while ((n = w.nextNode())) if (n.nodeValue.trim() && !n.parentElement.closest('script,style,#portal,#gal,dialog,.ax,button,select')) a.push(n);
+    while ((n = w.nextNode())) if (n.nodeValue.trim() && !n.parentElement.closest('script,style,#portal,#gal,dialog,.ax,.gc,button,select')) a.push(n);
     return a;
   }
   function apply() {
@@ -45,7 +64,7 @@
     });
   }
   document.addEventListener('click', function (e) {
-    if (!mode || !isAdmin() || bar.contains(e.target) || e.target.closest('nav,#portal')) return;
+    if (!mode || !isAdmin() || bar.contains(e.target) || e.target.closest('nav,#portal,.gc')) return;
     e.preventDefault(); e.stopPropagation();
     if (mode === 'add') {
       var s = e.target.closest('section[id]'); if (!s) return;
@@ -59,7 +78,7 @@
   }, true);
 
   var was;
-  function tick() { var a = isAdmin(); add.style.display = a ? '' : 'none'; bar.style.display = a ? 'flex' : 'none'; if (a !== was) { was = a; if (!a) setMode(''); drawGallery(); } apply(); }
+  function tick() { var a = isAdmin(); add.style.display = a ? '' : 'none'; bar.style.display = a ? 'flex' : 'none'; if (a !== was) { was = a; if (!a) setMode(''); } drawGallery(); apply(); }
   (async function () {
     db = await claude.use('db'); assets = await claude.use('assets');
     var list = function (s) { return s.docs.map(function (d) { return Object.assign({ id: d.id }, d.data()); }); };

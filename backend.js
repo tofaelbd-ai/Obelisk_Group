@@ -5,6 +5,16 @@
   var SEED = {"staff": {"s002": {"sid": "OG-002", "un": "Rudro", "name": "S M Suruzzaman Rudro", "email": "smrudro71@gmail.com", "des": "Managing Director", "ph": "+880 1746-443131", "role": "md", "sup": "admin", "pic": "8a99c79cdcfbc3ad8141bf42485e59aa"}, "s003": {"sid": "OG-003", "un": "Masum", "name": "Mostafizur Rahman Masum", "email": "tofaelbd@gmail.com", "des": "Director Business Development", "ph": "+8801805020377", "role": "supervisor", "sup": "s002", "pic": "256ffcbf1a4eecc73be852e88dd3ba69"}, "s010": {"sid": "OG-010", "un": "Tofael", "name": "Md Tofael Hossain", "email": "tofaelbd@gmail.com", "des": "Consultant Procurement and Compliance", "ph": "+8801754808001", "role": "supervisor", "sup": "s002", "pic": "9254e3371728d94c2de485aac6786601"}, "s011": {"sid": "OG-011", "un": "Achol", "name": "Achol Umme Hafsa Ahmed", "email": "tofaelbd@gmail.com", "des": "Executive, Admin", "ph": "+8801335448160", "role": "supervisor", "sup": "s002", "pic": "6b5ebffd734efa61d25030ed3ccb170a"}, "s021": {"sid": "OG-021", "un": "Shahadat", "name": "Shahadat Hossain", "email": "hn.shahadat@gmail.com", "des": "Director Head of Sales and Marketing", "ph": "+8801805020372", "role": "supervisor", "sup": "s002", "pic": "670ab63aea94a286f2208d112381643e"}, "s022": {"sid": "OG-022", "un": "Saiful", "name": "Md Saiful Islam", "email": "tofaelbd@gmail.com", "des": "Assistant Manager, Sales", "ph": "+8801805020376", "role": "team", "sup": "s021", "pic": "6a761060690ffc5055a7b5f823d180ef"}, "s023": {"sid": "OG-023", "un": "Mymona", "name": "Mymona Islam", "email": "tofaelbd@gmail.com", "des": "Executive, Sales", "ph": "+8801805020373", "role": "team", "sup": "s021", "pic": "49a895ff96c894ebfe21bea6e2ac70cf"}, "s024": {"sid": "OG-024", "un": "Priom", "name": "Priom Shamik Rehan", "email": "tofaelbd@gmail.com", "des": "Executive, Sales", "ph": "+880 1709-326755", "role": "team", "sup": "s021", "pic": "c9140a191e6544093eb9f6f751c4bfa4"}, "s025": {"sid": "OG-025", "un": "Mithila", "name": "Nastain Haque Mithila", "email": "tofaelbd@gmail.com", "des": "Executive, Sales", "ph": "+880 1805-020375", "role": "team", "sup": "s021", "pic": "5ee647e21c3c8b8c79ff15a74abb8556"}, "s026": {"sid": "OG-026", "un": "Naznin", "name": "Naznin Soltana", "email": "najninsultana1234@gmail.com", "des": "Executive, Sales", "ph": "+8801687715595", "role": "team", "sup": "s021", "pic": "c3132cac276df6ac2a5d970c90bb9eff"}}}, KEY = 'obelisk_data_v1', local = false;
   function localCall(b, pw) {
     var s = localStorage.getItem(KEY), d = s ? JSON.parse(s) : JSON.parse(JSON.stringify(SEED));
+    var P = window.OBELISK_PUBLISHED;
+    if (P && P.v > Number(localStorage.getItem('ob_pub_v') || 0)) {
+      var done = function (t) { return (t && t.hist || []).length; };
+      ['staff', 'gallery', 'text'].forEach(function (c) { d[c] = P.data[c] || {}; });
+      var tasks = P.data.tasks || {};
+      Object.keys(tasks).forEach(function (k) { if (done((d.tasks || {})[k]) > done(tasks[k])) tasks[k] = d.tasks[k]; });
+      d.tasks = tasks;
+      d.notes = Object.assign({}, P.data.notes, d.notes);
+      localStorage.setItem(KEY, JSON.stringify(d)); localStorage.setItem('ob_pub_v', P.v);
+    }
     if (!b) return d;
     if (b.op === 'login') { if (pw !== ((window.OBELISK_CONFIG || {}).ADMIN_PASSWORD || 'Obelisk#Admin26')) throw new Error('Incorrect admin password.'); return {}; }
     if (b.op === 'img') return { id: b.data };
@@ -61,6 +71,15 @@
     a.download = o.filename; document.body.appendChild(a); a.click(); a.remove(); return { ok: true };
   } };
   var user = { canEdit: async function () { return !!token(); } };
+  window.obPublish = async function () {
+    await refresh();
+    if (!local) return alert('Shared storage is ON. Your changes are already live for everyone.');
+    var data = {}; ['staff', 'gallery', 'text', 'tasks', 'notes'].forEach(function (c) { data[c] = cache[c] || {}; });
+    var v = Date.now(); localStorage.setItem('ob_pub_v', v);
+    var a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['window.OBELISK_PUBLISHED=' + JSON.stringify({ v: v, data: data }) + ';'], { type: 'text/javascript' }));
+    a.download = 'published.js'; document.body.appendChild(a); a.click(); a.remove();
+    alert('published.js downloaded. Upload it to GitHub, next to index.html. Everyone sees the changes after Vercel updates.');
+  };
   window.claude = {
     use: async function (n) { return { db: db, user: user, assets: assets, downloads: downloads }[n] || null; },
     adminSignIn: async function (pw) { await call({ op: 'login' }, pw); sessionStorage.setItem('ob_admin', pw); }
