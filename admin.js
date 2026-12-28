@@ -44,6 +44,54 @@
     });
   }
 
+
+  // ---- Updates & News posts (anyone can read; only the Admin can add, edit or delete) ----
+  var posts = [], psig = '', pdlg, pedit = null;
+  var pdate = function (t) { try { return new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }); } catch (e) { return ''; } };
+  function drawPosts() {
+    var root = $('#posts'); if (!root) return;
+    var now = JSON.stringify(posts) + isAdmin(); if (now === psig) return; psig = now;
+    root.innerHTML = '';
+    posts.slice().sort(function (a, b) { return (b.t || 0) - (a.t || 0); }).forEach(function (p) {
+      var c = el('article', '', root); c.className = 'pc';
+      var pi = el('div', '', c); pi.className = 'pi' + (p.fit === 'contain' ? ' contain' : '');
+      if (p.pic) { var im = el('img', '', pi); im.src = photoUrl(p.pic); im.alt = p.title || ''; im.loading = 'lazy'; im.onclick = function () { window.open(im.src); }; }
+      var b = el('div', '', c); b.className = 'pb2';
+      el('small', pdate(p.t), b); el('h3', p.title || '', b); el('p', p.body || '', b);
+      var a = el('div', '', b); a.className = 'pa';
+      if (p.fb) { var l = el('a', 'Read on Facebook', a); l.href = p.fb; l.target = '_blank'; l.rel = 'noopener'; }
+      if (isAdmin()) {
+        el('button', 'Edit', a, function () { openPost(p); });
+        el('button', 'Delete', a, function () { if (confirm('Delete this post?')) run(db.doc('posts/' + p.id).delete()); });
+      }
+    });
+    if (!posts.length) el('p', 'No updates yet.', root).className = 'mut';
+  }
+  function buildPostDialog() {
+    pdlg = document.createElement('dialog'); pdlg.id = 'pdlg';
+    pdlg.innerHTML = '<form><h3 id="ph3">Add post</h3><p class="err" id="perr" hidden></p><label>Title<input name="title" required maxlength="140"></label><label>Text<textarea name="body" rows="5" required maxlength="1500"></textarea></label><label>Picture (optional)<input type="file" name="pic" accept="image/*"></label><label>Facebook link (optional)<input name="fb" type="url" placeholder="https://www.facebook.com/..."></label><p><button class="btn" id="psv">Save post</button> <button type="button" class="btn" id="pcx" style="background:var(--bd);color:var(--fg)">Cancel</button></p></form>';
+    document.body.appendChild(pdlg);
+    pdlg.querySelector('#pcx').onclick = function () { pdlg.close(); };
+    pdlg.querySelector('form').onsubmit = async function (e) {
+      e.preventDefault(); var f = e.target, fd = new FormData(f), btn = pdlg.querySelector('#psv'), er = pdlg.querySelector('#perr'); er.hidden = true; btn.disabled = true;
+      try {
+        var o = Object.assign({}, pedit || {}, { title: fd.get('title').trim(), body: fd.get('body').trim(), fb: fd.get('fb').trim(), t: (pedit && pedit.t) || Date.now() }); delete o.id;
+        var file = fd.get('pic'); if (file && file.size) { var r = await assets.upload(file); o.pic = r.id; o.fit = ''; }
+        if (pedit) await db.doc('posts/' + pedit.id).set(o); else await db.collection('posts').add(o);
+        pdlg.close();
+      } catch (x) { er.textContent = 'Could not save: ' + x.message; er.hidden = false; }
+      btn.disabled = false;
+    };
+  }
+  function openPost(p) {
+    if (!pdlg) buildPostDialog(); pedit = p || null; var f = pdlg.querySelector('form'); f.reset();
+    pdlg.querySelector('#ph3').textContent = p ? 'Edit post' : 'Add post'; pdlg.querySelector('#perr').hidden = true;
+    if (p) { f.title.value = p.title || ''; f.body.value = p.body || ''; f.fb.value = p.fb || ''; }
+    pdlg.showModal();
+  }
+  var padd = el('button', '+ Add post', $('#updates'), function () { openPost(null); }); padd.style.margin = '0 0 14px';
+  $('#updates').insertBefore(padd, $('#posts'));
+
   var bar = el('div', '', document.body); bar.style.cssText = 'position:fixed;left:12px;bottom:12px;z-index:999;display:flex;gap:8px';
   var eb = el('button', 'Edit text', bar, function () { setMode(mode === 'edit' ? '' : 'edit'); });
   var ab = el('button', '+ Add text', bar, function () { setMode(mode === 'add' ? '' : 'add'); });
@@ -51,7 +99,7 @@
   var key = function (s) { for (var h = 5381, i = 0; i < s.length; i++) h = (h * 33 ^ s.charCodeAt(i)) >>> 0; return 'k' + h; };
   function nodes(root) {
     var w = document.createTreeWalker(root, 4), a = [], n;
-    while ((n = w.nextNode())) if (n.nodeValue.trim() && !n.parentElement.closest('script,style,#portal,#gal,dialog,.ax,.gc,button,select')) a.push(n);
+    while ((n = w.nextNode())) if (n.nodeValue.trim() && !n.parentElement.closest('script,style,#portal,#gal,#posts,dialog,.ax,.gc,button,select')) a.push(n);
     return a;
   }
   function apply() {
@@ -84,11 +132,12 @@
     sl.innerHTML = '';
     list.forEach(function (src, n) { var i = el('img', '', sl); i.src = src; i.alt = ''; if (!n) i.className = 'on'; });
   }
-  function tick() { slides(); var a = isAdmin(); add.style.display = a ? '' : 'none'; bar.style.display = a ? 'flex' : 'none'; if (a !== was) { was = a; if (!a) setMode(''); } drawGallery(); apply(); }
+  function tick() { slides(); var a = isAdmin(); add.style.display = a ? '' : 'none'; padd.style.display = a ? '' : 'none'; bar.style.display = a ? 'flex' : 'none'; if (a !== was) { was = a; if (!a) setMode(''); } drawGallery(); drawPosts(); apply(); }
   (async function () {
     db = await claude.use('db'); assets = await claude.use('assets');
     var list = function (s) { return s.docs.map(function (d) { return Object.assign({ id: d.id }, d.data()); }); };
     db.collection('gallery').onSnapshot(function (s) { gal = list(s).sort(function (a, b) { return a.t - b.t; }); drawGallery(); });
+    db.collection('posts').onSnapshot(function (s) { posts = list(s); drawPosts(); });
     db.collection('text').onSnapshot(function (s) { txt = {}; list(s).forEach(function (t) { txt[t.id] = t; }); apply(); });
     setInterval(tick, 1000); tick();
   })();
