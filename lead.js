@@ -41,7 +41,7 @@
       '#ld dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:6px 18px;margin:0}#ld dl div{border-bottom:1px solid var(--bd,#c3dbf7);padding:4px 0}#ld dt{font-size:.8em;opacity:.7}#ld dd{margin:0;font-weight:600;word-break:break-word}.pbtn [hidden]{display:none!important}';
     document.head.appendChild(st);
     LD = document.createElement('div'); LD.id = 'ld';
-    LD.innerHTML = '<div class="top"><h2>LEAD DATABASE</h2><small id="ldwho"></small><span style="flex:1"></span><button class="btn2" id="ldx">Close</button></div><div class="tabs" id="ldt"></div><div class="body" id="ldc"></div><div class="pw" style="margin:0 auto;padding:6px 12px 22px;text-align:center;font-size:.8rem;opacity:.75">Powered By : <b>@Md Tofael Hossain</b> | +8801754808001001</div>';
+    LD.innerHTML = '<div class="top"><h2>LEAD DATABASE</h2><small id="ldwho"></small><span style="flex:1"></span><button class="btn2" id="ldx">Close</button></div><div class="tabs" id="ldt"></div><div class="body" id="ldc"></div><div class="pw" style="margin:0 auto;padding:6px 12px 22px;text-align:center;font-size:.8rem;opacity:.75">Powered By : <b>@ Md Tofael Hossain</b> | +880 1754-808001 | +880 1790-514235</div>';
     document.body.appendChild(LD);
     CT = document.createElement('div'); CT.id = 'ldm'; LD.appendChild(CT);
     CT.onclick = function (e) { if (e.target === CT) modal(''); };
@@ -81,7 +81,7 @@
   }
   function csv(name, cols, rows) {
     var q = function (v) { v = String(v == null ? '' : v).replace(/<[^>]+>/g, ''); return '"' + v.replace(/"/g, '""') + '"'; };
-    var CR = 'Powered By : @Md Tofael Hossain | +8801754808001001';
+    var CR = 'Powered By : @ Md Tofael Hossain | +880 1754-808001 | +880 1790-514235';
     var t = [cols.map(function (c) { return q(c.l); }).join(',')].concat(rows.map(function (r) { return cols.map(function (c) { return q(c.csv ? c.csv(r) : r[c.k]); }).join(','); })).concat(['', q(CR)]).join('\r\n');
     var a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\ufeff' + t], { type: 'text/csv;charset=utf-8' })); a.download = name + '.csv'; document.body.appendChild(a); a.click(); a.remove();
   }
