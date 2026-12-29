@@ -54,6 +54,12 @@ module.exports = async (req, res) => {
       await redis('HSET', 'ob', 'cred/' + id, JSON.stringify({ h: b.h, t: Date.now() }));
       return out(200, {});
     }
+    if (b.op === 'visit') { // public visitor counter: one count for every visit (page load)
+      const day = new Date(Date.now() + 6 * 3600e3).toISOString().slice(0, 10);
+      const total = await redis('INCR', 'visits:total'), today = await redis('INCR', 'visits:' + day);
+      await redis('EXPIRE', 'visits:' + day, 60 * 86400);
+      return out(200, { total, today });
+    }
     if (b.op === 'img') {
       if (!/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(b.data) || b.data.length > 900000) return out(400, { error: 'Image is too large.' });
       const id = 'img_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
