@@ -42,7 +42,7 @@
       '#atm{position:fixed;inset:0;z-index:950;background:#0008;display:none;align-items:flex-start;justify-content:center;overflow:auto;padding:30px 12px}#atm.on{display:flex}#atm>div{background:var(--card,#fff);color:var(--fg,#0b2a52);border-radius:16px;padding:18px;max-width:640px;width:100%;box-shadow:0 20px 60px #0007}';
     document.head.appendChild(s);
     AT = document.createElement('div'); AT.id = 'at';
-    AT.innerHTML = '<div class="top"><h2>ATTENDANCE / MOVEMENT</h2><span style="flex:1"></span><button class="btn2" id="atx">Close</button></div><div class="body" id="atb"></div><div class="pw">Powered By : <b>@ Md Tofael Hossain</b> | +880 1754-808001 | +880 1790-514235</div>';
+    AT.innerHTML = '<div class="top"><h2>ATTENDANCE / MOVEMENT</h2><span style="flex:1"></span><button class="btn2" id="atx">Close</button></div><div class="body" id="atb"></div><div class="pw">Powered By : <b>@ Md Tofael Hossain</b> | +880 1754-808001 | +880 1790-514235<br><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener" style="color:inherit">Addresses \u00a9 OpenStreetMap contributors</a></div>';
     document.body.appendChild(AT); BODY = $('#atb'); CT = document.createElement('div'); CT.id = 'atm'; AT.appendChild(CT);
     CT.onclick = function (e) { if (e.target === CT) modal(''); };
     $('#atx').onclick = function () { AT.classList.remove('on'); document.body.style.overflow = ''; clearInterval(clk); };

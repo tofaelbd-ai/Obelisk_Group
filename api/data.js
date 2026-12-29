@@ -69,6 +69,14 @@ module.exports = async (req, res) => {
         for (const k of ['sid', 'un']) if (b.data[k] && norm(o[k]) === norm(b.data[k])) return out(409, { error: (k === 'sid' ? 'Staff ID ' : 'User Name ') + b.data[k] + ' is already in use.' });
       }
     }
+    if (b.col === 'tasks' && b.op !== 'delete' && b.data) {
+      // Remarks are permanent: earlier remarks are always kept, new ones are added with the next number, nobody can remove or rewrite them.
+      const prev = JSON.parse(await redis('HGET', 'ob', f) || '{}'), pl = String(prev.remark || '').split('\n').filter(Boolean), strip = l => l.replace(/^R\d+\.\s/, '');
+      if (typeof b.data.remark === 'string' || (b.op === 'set' && pl.length)) {
+        const have = new Set(pl.map(strip)), add = String(b.data.remark || '').split('\n').filter(Boolean).filter(l => !have.has(strip(l)));
+        let n = pl.length; b.data.remark = [...pl, ...add.map(l => 'R' + (++n) + '. ' + strip(l))].join('\n');
+      }
+    }
     if (b.col === 'tasks' && b.op !== 'delete' && b.data.hist) {
       const prev = JSON.parse(await redis('HGET', 'ob', f) || '{}'), seen = new Map();
       [...(prev.hist || []), ...b.data.hist].forEach(h => seen.set(JSON.stringify(h), h));
