@@ -1,0 +1,19 @@
+/* Admin "Data safety" card: download a full backup, restore from a backup file or an automatic snapshot. */
+(function () {
+  const tok = () => { try { return sessionStorage.getItem('ob_admin') || ''; } catch (e) { return ''; } };
+  const api = async b => { const r = await fetch('/api/data', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-admin': encodeURIComponent(tok()) }, body: JSON.stringify(b) }), j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || 'Error ' + r.status); return j; };
+  const fmt = k => { const m = /^bk:(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})-?(\w*)$/.exec(k); return m ? `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]} UTC${m[6] ? ' · ' + m[6] : ''}` : k; };
+  function card() {
+    const c = document.createElement('div'); c.id = 'dsafe'; c.className = 'card'; c.style.marginTop = '14px';
+    c.innerHTML = '<h3>Data safety (Admin only)</h3><p class="mut">The system keeps automatic daily and hourly snapshots of staff, tasks, remarks and alerts for 60 days. Before you upload a new version of the website, press <b>Download full backup</b> and keep the file private (it also contains Lead and Attendance data).</p><p><button class="btn" id="dsb">Download full backup</button> <label class="btn" style="display:inline-block;cursor:pointer">Restore from backup file<input type="file" id="dsf" accept=".json,application/json" hidden></label> <button class="btn" id="dsl">Show automatic snapshots</button></p><div id="dso" class="mut"></div><p class="mut">Restoring only adds or replaces records from the backup; it never deletes anything, and a safety copy of the current data is taken first.</p>';
+    return c;
+  }
+  function wire(c) {
+    const o = c.querySelector('#dso'), say = (t, bad) => { o.textContent = t; o.style.color = bad ? '#c22' : ''; };
+    c.querySelector('#dsb').onclick = async () => { try { say('Preparing backup…'); const j = await api({ op: 'bkfull' }), a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(j)], { type: 'application/json' })); a.download = 'Obelisk_backup_' + new Date().toISOString().slice(0, 10) + '.json'; document.body.appendChild(a); a.click(); a.remove(); say('Backup downloaded: ' + Object.keys(j.ob).length + ' records. Keep the file safe and private.'); } catch (e) { say(e.message, 1); } };
+    c.querySelector('#dsf').onchange = async e => { const f = e.target.files[0]; if (!f) return; try { const j = JSON.parse(await f.text()); if (!confirm('Restore records from "' + f.name + '"? Existing records with the same ID are replaced by the backup copy. Nothing is deleted.')) return; say('Restoring…'); const r = await api({ op: 'bkrestore', full: j }); say('Restored: ' + Object.entries(r.restored).map(([k, v]) => k + ' ' + v).join(', ') + '. Reload the page.'); } catch (x) { say(x.message, 1); } e.target.value = ''; };
+    c.querySelector('#dsl').onclick = async () => { try { const j = await api({ op: 'bklist' }); o.innerHTML = j.list.length ? j.list.map(k => `<div style="margin:4px 0">${fmt(k)} <button class="btn" data-k="${k}" style="padding:4px 12px">Restore this</button></div>`).join('') : 'No snapshots yet.'; o.querySelectorAll('[data-k]').forEach(b => b.onclick = async () => { if (!confirm('Restore records from snapshot ' + fmt(b.dataset.k) + '? Nothing is deleted.')) return; try { await api({ op: 'bkrestore', key: b.dataset.k }); say('Restored. Reload the page.'); } catch (x) { say(x.message, 1); } }); } catch (e) { say(e.message, 1); } };
+  }
+  const mo = new MutationObserver(() => { const pv = document.getElementById('pv'); if (!pv || !tok() || document.getElementById('dsafe')) return; const sf = pv.querySelector('#sf'); if (!sf) return; const c = card(); sf.parentNode.appendChild(c); wire(c); });
+  const go = () => { const pv = document.getElementById('pv'); if (pv) mo.observe(pv, { childList: true, subtree: false }); else setTimeout(go, 400); }; go();
+})();
