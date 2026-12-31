@@ -168,15 +168,18 @@ function run(){
  const au=$('au'),sb=$('snd');let on=false,wanted=true,fadeT;
  const fade=(to,ms,cb)=>{clearInterval(fadeT);const from=au.volume,t0=performance.now();fadeT=setInterval(()=>{const k=Math.min(1,(performance.now()-t0)/ms);au.volume=Math.max(0,Math.min(1,from+(to-from)*k));if(k>=1){clearInterval(fadeT);cb&&cb()}},40)};
  const ui=()=>{sb.textContent=on?'🔊 Music on':'🔇 Music off';sb.setAttribute('aria-pressed',on);sb.classList.remove('pulse')};
- function play(){au.volume=0;const p=au.play();if(p&&p.then)p.then(()=>{on=true;fade(.55,1800);ui()}).catch(()=>{on=false;sb.textContent='🔇 Tap for music';sb.classList.add('pulse')});else{on=true;ui()}}
+ function play(){au.volume=0;const p=au.play();if(p&&p.then)p.then(()=>{on=true;fade(.55,1800);ui();off()}).catch(er=>{on=false;ui();if(er&&er.name==='NotAllowedError'){sb.textContent='\uD83D\uDD07 Tap for music';sb.classList.add('pulse')}else{sb.textContent='\uD83D\uDD07 Music unavailable';try{console.warn('Obelisk NY music:',er&&er.name,au.error&&au.error.code)}catch(x){}}});else{on=true;ui();off()}}
  function stop(){on=false;fade(0,500,()=>au.pause());ui()}
  sb.onclick=e=>{e.stopPropagation();wanted=!on;on?stop():play()};
- const first=e=>{if(e.target===sb||on||!wanted)return;wanted=false;play()};
- ['pointerdown','keydown','touchstart'].forEach(t=>root.addEventListener(t,first,{passive:true}));
+ /* any first real gesture anywhere (click, key, finger lift) starts the music; keep retrying until it works, unless the visitor switched it off */
+ const GE=['pointerup','mouseup','click','touchend','keydown'];
+ const first=e=>{if(e.target===sb||on||!wanted||dead)return;if(e.type==='keydown'&&(e.key==='Escape'||e.key==='Tab'||e.key==='Shift'||e.key==='Control'||e.key==='Alt'||e.key==='Meta'))return;play()};
+ const off=()=>GE.forEach(t=>document.removeEventListener(t,first,true));
+ GE.forEach(t=>document.addEventListener(t,first,{capture:true,passive:true}));
  const onVis=()=>{if(document.hidden){running=false;if(on)au.pause()}else{if(!reduce&&!running&&!dead){running=true;last=performance.now();requestAnimationFrame(frame)}if(on)au.play().catch(()=>{})}};
  document.addEventListener('visibilitychange',onVis);
  function close(e){if(e)e.preventDefault();if(dead)return;dead=true;running=false;try{sessionStorage.setItem('ob_ny','1')}catch(x){}
-  removeEventListener('resize',onRs);document.removeEventListener('visibilitychange',onVis);removeEventListener('keydown',onKey);
+  removeEventListener('resize',onRs);off();document.removeEventListener('visibilitychange',onVis);removeEventListener('keydown',onKey);
   fade(0,500,()=>au.pause());root.style.transition='opacity .6s';root.style.opacity=0;
   setTimeout(()=>{root.remove();document.body.style.overflow=prevOv;active=null},650)}
  const onKey=e=>{if(e.key==='Escape')close()};addEventListener('keydown',onKey);

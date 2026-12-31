@@ -1,145 +1,128 @@
-/* Attendance & Movement (client). Time, rules and visibility are all decided by /api/att on the server. */
-(function () {
-  var AT, BODY, CT, clk = null, off = 0, ST = null, tab = 'my';
-  var $ = function (s) { return document.querySelector(s); };
-  var esc = function (v) { return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
-  var TZ = { timeZone: 'Asia/Dhaka' };
-  var tm = function (ms) { return new Date(ms).toLocaleTimeString('en-GB', Object.assign({ hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true }, TZ)).toUpperCase(); };
-  var dt = function (d) { var x = new Date(d + 'T00:00:00Z'); return x.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', weekday: 'short', timeZone: 'UTC' }); };
-  var dur = function (m) { return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + (m % 60) + ' min'; };
-  var KIND = { end: 'Leaving office', official: 'Official movement / travel', personal: 'Personal' };
-  function hdr() { var h = { 'Content-Type': 'application/json' }; try { if (sessionStorage.getItem('ob_me') === 'admin') h['x-admin'] = encodeURIComponent(sessionStorage.getItem('ob_admin') || ''); else h['x-staff'] = sessionStorage.getItem('ob_stok') || ''; } catch (e) { } return h; }
-  async function api(op, x) {
-    var r = await fetch('/api/att', { method: 'POST', headers: hdr(), body: JSON.stringify(Object.assign({ op: op }, x || {})) }), j = await r.json().catch(function () { return {}; });
-    if (!r.ok) throw new Error(j.error || 'Server error ' + r.status); if (j.now) off = j.now - Date.now(); return j;
+// Attendance & Movement API. Time always comes from this server (never from the user's device).
+const A = require('./_auth.js'), redis = A.redis, J = JSON.parse;
+const MAXP = 10, MINMINS = 8 * 60;
+const dhaka = ms => new Date(ms + 6 * 3600e3).toISOString().slice(0, 10);
+async function loadStaff() {
+  const a = await redis('HGETALL', 'ob'), st = {};
+  for (let i = 0; i < a.length; i += 2) if (a[i].startsWith('staff/')) st[a[i].slice(6)] = J(a[i + 1]);
+  for (let i = 0; i < a.length; i += 2) if (a[i].startsWith('prof/')) { const id = a[i].slice(5), p = J(a[i + 1]); if (st[id]) Object.assign(st[id], { name: p.name || st[id].name }); }
+  return st;
+}
+const person = (st, id) => id === 'admin' ? { id, sid: 'ADMIN', name: 'Admin', des: 'Admin', role: 'admin' } : { id, sid: st[id].sid || id, name: st[id].name || id, des: st[id].des || '', role: st[id].role };
+// Who may see whom: staff -> self; supervisor -> self + everyone below; MD -> everyone but Admin; Admin -> everyone.
+function visible(uid, admin, st) {
+  const ids = Object.keys(st);
+  if (admin) return ['admin', ...ids];
+  const me = st[uid]; if (!me) return [];
+  if (me.role === 'md') return ids;
+  if (me.role === 'supervisor') { const out = new Set([uid]); let grow = true; while (grow) { grow = false; for (const i of ids) if (!out.has(i) && out.has(st[i].sup)) { out.add(i); grow = true; } } return [...out]; }
+  return [uid];
+}
+// Approvers of an employee: every supervisor above them in the reporting line, the MD, and the Admin. Nobody approves their own record (except the Admin).
+function chain(id, st) { const out = []; let c = st[id] && st[id].sup, n = 0; while (c && c !== 'admin' && st[c] && n++ < 12) { out.push(c); c = st[c].sup; } return out; }
+function canApprove(viewer, admin, target, st) {
+  if (admin) return true; if (target === 'admin' || !st[viewer]) return false; if (viewer === target) return false;
+  return st[viewer].role === 'md' || chain(target, st).includes(viewer);
+}
+// First IN = attendance IN, last OUT = attendance OUT, every OUT that is followed by an IN = one movement record.
+function digest(punches, ap, date, today) {
+  ap = ap || {};
+  const ps = punches || [], first = ps.find(p => p.type === 'IN') || null, lastP = ps[ps.length - 1] || null;
+  const lastOut = lastP && lastP.type === 'OUT' ? lastP : null, moves = [];
+  for (let i = 0; i < ps.length - 1; i++) if (ps[i].type === 'OUT' && ps[i + 1].type === 'IN') { const a = ap['m' + ps[i].t]; moves.push({ out: ps[i], in: ps[i + 1], mins: Math.round((ps[i + 1].t - ps[i].t) / 60000), status: a ? a.status : 'Pending', by: a ? a.by : '', at: a ? a.at : 0, note: a ? a.note || '' : '' }); }
+  const status = !lastP ? 'none' : lastP.type === 'IN' ? 'in' : 'out';
+  // Day check: first IN to final OUT must be at least 8 hours, otherwise the day is RED until a supervisor approves it (then GREEN).
+  let day = { state: 'open', mins: 0 };
+  if (first) {
+    const missing = status === 'in' && date && today && date < today;
+    if (lastOut || missing) {
+      const mins = lastOut ? Math.round((lastOut.t - first.t) / 60000) : 0, a = ap.day && (ap.day.lastT === (lastOut ? lastOut.t : 0)) ? ap.day : null;
+      day = { mins, missing: !!missing };
+      if (!missing && mins >= MINMINS) day.state = 'full';
+      else day.state = a ? (a.status === 'Approved' ? 'approved' : 'rejected') : 'pending', Object.assign(day, a ? { by: a.by, at: a.at, note: a.note || '' } : {});
+    }
   }
-  function loc(p) {
-    if (!p) return '\u2014'; var t = p.addr ? p.addr.split(',').slice(0, 3).join(',') : p.lat.toFixed(5) + ', ' + p.lng.toFixed(5);
-    return '<a href="https://www.google.com/maps?q=' + p.lat + ',' + p.lng + '" target="_blank" rel="noopener" title="' + esc(p.addr || '') + '">\ud83d\udccd ' + esc(t) + '</a>';
-  }
-  function getPos() {
-    return new Promise(function (ok, no) {
-      if (!navigator.geolocation) return no(new Error('This device or browser cannot share its location.'));
-      navigator.geolocation.getCurrentPosition(function (p) { ok(p.coords); }, function (e) {
-        no(new Error(e.code === 1 ? 'Location is switched off for this site. Please turn on Location (GPS) on your device, allow it for this website, then press the button again.' : e.code === 3 ? 'Your location took too long to read. Please make sure GPS is on and try again.' : 'Your location could not be read. Please turn on Location on your device and try again.'));
-      }, { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });
-    });
-  }
-  function shell() {
-    if (AT) return;
-    var s = document.createElement('style');
-    s.textContent = '#at{position:fixed;inset:0;z-index:900;background:var(--bg,#f3f8ff);color:var(--fg,#0b2a52);overflow:auto;display:none;font-size:15px}#at.on{display:block}' +
-      '#at .top{position:sticky;top:0;z-index:5;background:linear-gradient(135deg,#0b3d91,#1f6fd1);color:#fff;padding:10px 16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}#at .top h2{margin:0;font-size:1.15em;letter-spacing:.5px;color:#fff!important}#at .top .btn2{color:#0b3d91;background:#fff}' +
-      '#at .btn2{font:inherit;border:1px solid var(--bd,#c3dbf7);background:var(--card,#fff);color:inherit;border-radius:10px;padding:7px 13px;cursor:pointer;font-weight:600}#at .btn2.on{background:#0b3d91;color:#fff;border-color:#0b3d91}#at .btn2[disabled]{opacity:.55}' +
-      '#at .body{padding:14px 16px 10px;max-width:1300px;margin:0 auto}#at .card{background:var(--card,#fff);border:1px solid var(--bd,#c3dbf7);border-radius:14px;padding:16px;margin:0 0 14px}#at h3{margin:0 0 10px;color:var(--g,#0b3d91)}' +
-      '#at .ahero{display:flex;gap:20px;align-items:center;flex-wrap:wrap}#at .big{font:inherit;font-weight:800;font-size:1.25em;letter-spacing:.6px;border:0;border-radius:16px;padding:20px 38px;color:#fff;cursor:pointer;box-shadow:0 6px 18px #0003}#at .big.in{background:#1b8a5a}#at .big.out{background:#c0392b}#at .big[disabled]{opacity:.55;cursor:wait}' +
-      '#at .clock{font-size:1.7em;font-weight:800;color:var(--g,#0b3d91);font-variant-numeric:tabular-nums}#at b{color:inherit}#at .mut{opacity:.72;font-size:.9em}#at .bg{display:inline-block;border-radius:20px;padding:3px 12px;font-size:.85em;font-weight:700}#at .bg.g{background:#d6f5e6;color:#0f6b43}#at .bg.r{background:#fde0dc;color:#a52a1d}#at .bg.y{background:#fff0c2;color:#7a5600}#at .bg.n{background:#e6f2ff;color:#0b3d91}' +
-      '#at tr.red td{background:#fde0dc66}#at tr.grn td{background:#d6f5e655}#at .bg.red{background:#c0392b;color:#fff}#at .bg.grn{background:#1b8a5a;color:#fff}#at .ban{border-radius:10px;padding:9px 13px;margin:10px 0;font-weight:600}#at .ban.red{background:#fde0dc;color:#a52a1d;border:1px solid #c0392b}#at .ban.grn{background:#d6f5e6;color:#0f6b43;border:1px solid #1b8a5a}#at .err{background:#fde0dc;color:#a52a1d;border-radius:10px;padding:10px 13px;margin:10px 0;font-weight:600}#at .okm{background:#d6f5e6;color:#0f6b43;border-radius:10px;padding:10px 13px;margin:10px 0;font-weight:600}' +
-      '#at .atl{list-style:none;margin:10px 0 0;padding:0}#at .atl li{display:flex;gap:12px;align-items:flex-start;padding:8px 0;border-bottom:1px solid var(--bd,#c3dbf7);flex-wrap:wrap}#at .atl .atg{min-width:48px;text-align:center}' +
-      '#at .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:0 0 12px}#at input,#at select,#at textarea{font:inherit;box-sizing:border-box;padding:8px 10px;border:1px solid var(--bd,#c3dbf7);border-radius:8px;background:var(--card,#fff);color:inherit}#at textarea{width:100%}#at label{font-weight:600;font-size:.9em;display:block;margin-top:10px}#at label select,#at label textarea{margin-top:3px;width:100%}' +
-      '#at .tw{overflow:auto;border:1px solid var(--bd,#c3dbf7);border-radius:12px;background:var(--card,#fff)}#at table{border-collapse:collapse;width:100%;font-size:.9em}#at th{position:sticky;top:0;background:#0b3d91;color:#fff;text-align:left;padding:8px 10px;white-space:nowrap}#at td{padding:7px 10px;border-bottom:1px solid var(--bd,#c3dbf7);vertical-align:top}#at tr.cl{cursor:pointer}#at tr.cl:hover td{background:#e6f2ff66}#at td.nw{white-space:nowrap}' +
-      '#at .pw{margin:10px auto 0;padding:6px 12px 22px;text-align:center;font-size:.8rem;opacity:.75}' +
-      '#atm{position:fixed;inset:0;z-index:950;background:#0008;display:none;align-items:flex-start;justify-content:center;overflow:auto;padding:30px 12px}#atm.on{display:flex}#atm>div{background:var(--card,#fff);color:var(--fg,#0b2a52);border-radius:16px;padding:18px;max-width:640px;width:100%;box-shadow:0 20px 60px #0007}';
-    document.head.appendChild(s);
-    AT = document.createElement('div'); AT.id = 'at';
-    AT.innerHTML = '<div class="top"><h2>ATTENDANCE / MOVEMENT</h2><span style="flex:1"></span><button class="btn2" id="atx">Close</button></div><div class="body" id="atb"></div><div class="pw">Powered By : <b>@ Md Tofael Hossain</b> | +880 1754-808001 | +880 1790-514235<br><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener" style="color:inherit">Addresses \u00a9 OpenStreetMap contributors</a></div>';
-    document.body.appendChild(AT); BODY = $('#atb'); CT = document.createElement('div'); CT.id = 'atm'; AT.appendChild(CT);
-    CT.onclick = function (e) { if (e.target === CT) modal(''); };
-    $('#atx').onclick = function () { AT.classList.remove('on'); document.body.style.overflow = ''; clearInterval(clk); };
-  }
-  function modal(h) { CT.innerHTML = h ? '<div>' + h + '</div>' : ''; CT.classList.toggle('on', !!h); }
-  window.openAtt = async function () {
-    shell(); AT.classList.add('on'); document.body.style.overflow = 'hidden'; tab = 'my';
-    BODY.innerHTML = '<p class="mut">Loading\u2026</p>';
-    try { await refresh(); } catch (e) { BODY.innerHTML = '<div class="err">' + esc(e.message) + '</div>'; }
-  };
-  async function refresh(msg) {
-    ST = await api('state'); draw(msg);
-    clearInterval(clk); clk = setInterval(function () { var e = $('#atclk'); if (e) e.textContent = tm(Date.now() + off); }, 1000);
-  }
-  function draw(msg) {
-    var s = ST, st = s.status, badge = st === 'in' ? '<span class="bg g">In office</span>' : st === 'out' ? '<span class="bg r">Out of office</span>' : '<span class="bg n">Not yet in today</span>';
-    var h = '<div class="card"><div class="ahero"><div><div class="mut">' + esc(s.me.name) + ' \u00b7 ' + esc(s.me.des) + ' \u00b7 ID ' + esc(s.me.sid) + '</div><div class="clock" id="atclk">' + tm(Date.now() + off) + '</div><div class="mut">' + dt(s.date) + ' \u00b7 server time (Bangladesh)</div><div style="margin-top:6px">' + badge + '</div></div>' +
-      '<button class="big ' + (s.next === 'IN' ? 'in' : 'out') + '" id="atbtn">' + (s.next === 'IN' ? (st === 'none' ? 'ATTENDANCE IN' : 'BACK IN OFFICE (IN)') : (s.ins === 1 && s.outs === 0 ? 'OUT / MOVEMENT' : 'OUT / MOVEMENT')) + '</button></div>' +
-      '<div id="atmsg">' + (msg ? '<div class="okm">' + esc(msg) + '</div>' : '') + '</div><p class="mut">Each press records the server time and your current location. Punches today (IN + OUT): ' + s.count + '/' + s.max + '.</p>' + dayBanner(s.day) +
-      '<h3 style="margin-top:14px">Today\u2019s punches</h3>' + (s.punches.length ? '<ul class="atl">' + s.punches.map(function (p, i) { return '<li><span class="atg"><span class="bg ' + (p.type === 'IN' ? 'g' : 'r') + '">' + p.type + '</span></span><div><b>' + tm(p.t) + '</b> <span class="mut">' + punchRole(s.punches, i) + '</span><br>' + loc(p) + (p.type === 'OUT' ? '<br><span class="mut">' + KIND[p.kind || 'end'] + (p.reason ? ' \u2014 ' + esc(p.reason) : '') + '</span>' : '') + '</div></li>'; }).join('') + '</ul>' : '<p class="mut">No punch yet today.</p>') + '</div>';
-    h += '<div class="row"><button class="btn2 ' + (tab === 'my' ? 'on' : '') + '" data-tab="my">My records</button>' + (s.canTeam ? '<button class="btn2 ' + (tab === 'team' ? 'on' : '') + '" data-tab="team">Team records</button><button class="btn2 ' + (tab === 'appr' ? 'on' : '') + '" data-tab="appr">Approvals <span id="atpc"></span></button>' : '') + '</div><div id="atrec"></div>';
-    BODY.innerHTML = h; $('#atbtn').onclick = press; BODY.querySelectorAll('[data-tab]').forEach(function (b) { b.onclick = function () { tab = b.dataset.tab; draw(); }; }); records();
-  }
-  function hm(m) { return Math.floor(m / 60) + ' h ' + (m % 60) + ' min'; }
-  function dayBadge(d) {
-    if (!d || d.state === 'open') return '<span class="mut">\u2014</span>';
-    if (d.state === 'full') return '<span class="bg grn">Full day \u00b7 ' + hm(d.mins) + '</span>';
-    var t = d.missing ? 'No OUT recorded' : 'Short \u00b7 ' + hm(d.mins);
-    if (d.state === 'approved') return '<span class="bg grn">' + t + ' \u2014 Approved</span>';
-    if (d.state === 'rejected') return '<span class="bg red">' + t + ' \u2014 Rejected</span>';
-    return '<span class="bg red">' + t + ' \u2014 Approval pending</span>';
-  }
-  function dayBanner(d) {
-    if (!d || ['open', 'full'].indexOf(d.state) >= 0) return '';
-    if (d.state === 'approved') return '<div class="ban grn">Today is marked GREEN: ' + hm(d.mins) + ' was approved by ' + esc(d.by) + '.</div>';
-    return '<div class="ban red">' + (d.state === 'rejected' ? 'This day was rejected by ' + esc(d.by) + (d.note ? ' \u2014 ' + esc(d.note) : '') + '.' : 'Office time is below 8 hours (' + hm(d.mins) + '). The day is marked RED until your supervisor approves it.') + '</div>';
-  }
-  function mvBadge(r) { var a = r.total, p = r.pending, x = r.rejected; return '<span class="bg ' + (a ? 'grn' : 'n') + '">' + a + ' approved</span>' + (p ? ' <span class="bg red">' + p + ' pending</span>' : '') + (x ? ' <span class="bg y">' + x + ' rejected</span>' : ''); }
-  function punchRole(ps, i) { var p = ps[i]; if (p.type === 'IN') return i === 0 ? '\u2014 Attendance IN' : '\u2014 Movement return'; return i === ps.length - 1 ? '\u2014 Last OUT so far' : '\u2014 Movement OUT'; }
-  async function press() {
-    var s = ST, m = $('#atmsg'), b = $('#atbtn');
-    var go = async function (extra) {
-      b.disabled = true; m.innerHTML = '<p class="mut">Reading your location\u2026</p>';
-      try { var c = await getPos(); var r = await api('punch', Object.assign({ lat: c.latitude, lng: c.longitude, acc: c.accuracy, expect: s.punches.length }, extra || {})); modal(''); await refresh(r.punch.type === 'IN' ? 'Attendance IN recorded at ' + tm(r.punch.t) + '.' : 'OUT recorded at ' + tm(r.punch.t) + '.'); }
-      catch (e) { b.disabled = false; m.innerHTML = '<div class="err">' + esc(e.message) + '</div>'; }
-    };
-    if (s.next === 'IN') return go();
-    modal('<h3>Going out</h3><p class="mut">Please tell us why you are leaving the office. Leave the reason empty if you are leaving for the day.</p><label>Type<select id="atk"><option value="end">Leaving office / end of day</option><option value="official">Official movement / travel (reason required)</option><option value="personal">Personal</option></select></label><label>Reason<textarea id="atr" rows="3" placeholder="Where are you going and why? (optional unless official movement)"></textarea></label><div class="err" id="ate" hidden></div><p class="row" style="margin-top:14px"><button class="btn2 on" id="atok">Record OUT</button><button class="btn2" id="atno">Cancel</button></p>');
-    $('#atno').onclick = function () { modal(''); };
-    $('#atok').onclick = function () { var k = $('#atk').value, r = $('#atr').value.trim(); if (k === 'official' && r.length < 3) { $('#ate').textContent = 'Please write the reason for an official movement or travel.'; $('#ate').hidden = false; return; } $('#atok').disabled = true; go({ kind: k, reason: r }); };
-  }
-  /* ---------- records ---------- */
-  async function approvals() {
-    var box = $('#atrec'); box.innerHTML = '<div class="card"><h3>Waiting for your approval</h3><div id="atres"><p class="mut">Loading\u2026</p></div></div>';
-    try {
-      var D = await api('pending'), res = $('#atres'), n = D.rows.reduce(function (t, r) { return t + r.movesPending + (r.dayPending ? 1 : 0); }, 0);
-      var pc = $('#atpc'); if (pc) pc.innerHTML = n ? '<span class="bg red">' + n + '</span>' : '';
-      res.innerHTML = D.rows.length ? '<div class="tw"><table><thead><tr><th>Date</th><th>Staff ID</th><th>Employee</th><th>Designation</th><th>Day check</th><th>Movements to approve</th></tr></thead><tbody>' + D.rows.map(function (r, i) { return '<tr class="cl red" data-i="' + i + '"><td class="nw">' + dt(r.date) + '</td><td>' + esc(r.sid) + '</td><td>' + esc(r.name) + '</td><td>' + esc(r.des) + '</td><td>' + dayBadge(r.day) + '</td><td>' + (r.movesPending ? '<span class="bg red">' + r.movesPending + ' pending</span>' : '\u2014') + '</td></tr>'; }).join('') + '</tbody></table></div><p class="mut">Click a row to review the details, then Approve or Reject. Nothing is final until it is approved.</p>' : '<p class="okm">Nothing is waiting for your approval.</p>';
-      res.querySelectorAll('tr.cl').forEach(function (tr) { tr.onclick = function () { var r = D.rows[+tr.dataset.i]; r.canApprove = true; r.pending = r.movesPending; r.rejected = 0; r.total = r.moves.filter(function (m) { return m.status === 'Approved'; }).length; detail(r, approvals); }; });
-    } catch (e) { $('#atres').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; }
-  }
-  async function records() {
-    if (tab === 'appr') return approvals();
-    var box = $('#atrec'), today = ST.date, d30 = new Date(Date.parse(today) - 30 * 864e5).toISOString().slice(0, 10), team = tab === 'team', people = [];
-    var f = '<div class="card"><h3>' + (team ? 'Team attendance & movement' : 'My attendance history') + '</h3><div class="row"><label style="margin:0">From <input type="date" id="atf" value="' + d30 + '"></label><label style="margin:0">To <input type="date" id="att2" value="' + today + '"></label>' + (team ? '<label style="margin:0">Employee <select id="atw"><option value="all">All visible</option></select></label>' : '') + '<button class="btn2 on" id="atgo" style="margin-top:20px">Show</button><button class="btn2" id="atcsv" style="margin-top:20px">Export CSV</button></div><div id="atres"><p class="mut">Loading\u2026</p></div></div>';
-    box.innerHTML = f; var D = null;
-    var run = async function () {
-      var res = $('#atres'); res.innerHTML = '<p class="mut">Loading\u2026</p>';
-      try {
-        D = await api('records', { from: $('#atf').value, to: $('#att2').value, who: team ? $('#atw').value : 'me' });
-        if (team && !people.length) { people = D.people.filter(function (p) { return p.id !== (ST.me.id); }); $('#atw').innerHTML = '<option value="all">All visible</option>' + D.people.map(function (p) { return '<option value="' + esc(p.id) + '">' + esc(p.name) + '</option>'; }).join(''); }
-        res.innerHTML = '<div class="tw"><table><thead><tr><th>Date</th><th>Staff ID</th><th>Employee</th><th>Designation</th><th>First IN</th><th>Last OUT</th><th>Day check</th><th>Movements</th></tr></thead><tbody>' + (D.rows.map(function (r, i) {
-          return '<tr class="cl ' + (r.day.state === 'pending' || r.day.state === 'rejected' ? 'red' : r.day.state === 'approved' || r.day.state === 'full' ? 'grn' : '') + '" data-i="' + i + '"><td class="nw">' + dt(r.date) + '</td><td>' + esc(r.sid) + '</td><td>' + esc(r.name) + '</td><td>' + esc(r.des) + '</td><td>' + (r.first ? '<b>' + tm(r.first.t) + '</b><br>' + loc(r.first) : '\u2014') + '</td><td>' + (r.lastOut ? '<b>' + tm(r.lastOut.t) + '</b><br>' + loc(r.lastOut) : (r.status === 'in' ? '<span class="bg g">In office</span>' : '\u2014')) + '</td><td>' + dayBadge(r.day) + '</td><td class="nw">' + mvBadge(r) + '</td></tr>';
-        }).join('') || '<tr><td colspan="8" class="mut">No records in this period.</td></tr>') + '</tbody></table></div><p class="mut">' + D.rows.length + ' day record(s). Click a row to see every IN/OUT with time, location and reason.</p>';
-        res.querySelectorAll('tr.cl').forEach(function (tr) { tr.onclick = function () { detail(D.rows[+tr.dataset.i], run); }; });
-      } catch (e) { res.innerHTML = '<div class="err">' + esc(e.message) + '</div>'; }
-    };
-    $('#atgo').onclick = run; $('#atcsv').onclick = function () { if (D) csv(D.rows); }; run();
-  }
-  function detail(r, after) {
-    var h = '<h3>' + esc(r.name) + ' \u00b7 ' + dt(r.date) + '</h3><p class="mut">ID ' + esc(r.sid) + ' \u00b7 ' + esc(r.des) + '</p><p><b>Attendance IN:</b> ' + (r.first ? tm(r.first.t) + '<br>' + loc(r.first) : '\u2014') + '</p><p><b>Attendance OUT:</b> ' + (r.lastOut ? tm(r.lastOut.t) + '<br>' + loc(r.lastOut) : (r.status === 'in' ? 'Still in office' : '\u2014')) + '</p>' + dayBanner(r.day) + (r.canApprove && r.day.state !== 'full' && r.day.state !== 'open' ? '<p class="row"><button class="btn2 on" data-ap="day" data-d="Approved">Approve this day</button><button class="btn2" data-ap="day" data-d="Rejected">Reject</button></p>' : '') + '<h3>Movement records (' + r.total + ' approved' + (r.pending ? ', ' + r.pending + ' pending' : '') + ')</h3>';
-    h += r.moves.length ? '<ul class="atl">' + r.moves.map(function (m, i) { return '<li><span class="atg"><span class="bg ' + (m.status === 'Approved' ? 'grn' : m.status === 'Rejected' ? 'y' : 'red') + '">#' + (i + 1) + '</span></span><div><b>OUT ' + tm(m.out.t) + '</b> \u2192 <b>IN ' + tm(m.in.t) + '</b> <span class="mut">(' + dur(m.mins) + ')</span><br>' + KIND[m.out.kind || 'end'] + (m.out.reason ? ' \u2014 ' + esc(m.out.reason) : '') + '<br>OUT: ' + loc(m.out) + '<br>IN: ' + loc(m.in) + '<br><b>' + (m.status === 'Approved' ? 'Approved by ' + esc(m.by) : m.status === 'Rejected' ? 'Rejected by ' + esc(m.by) + (m.note ? ' \u2014 ' + esc(m.note) : '') : 'Waiting for approval') + '</b>' + (r.canApprove && m.status !== 'Approved' ? '<br><button class="btn2 on" data-ap="move" data-o="' + m.out.t + '" data-d="Approved">Approve</button> ' + (m.status === 'Rejected' ? '' : '<button class="btn2" data-ap="move" data-o="' + m.out.t + '" data-d="Rejected">Reject</button>') : '') + '</div></li>'; }).join('') + '</ul>' : '<p class="mut">No movement records.</p>';
-    if (r.lastOut && r.lastOut.reason) h += '<p class="mut">Last OUT note: ' + esc(r.lastOut.reason) + '</p>';
-    modal(h + '<div class="err" id="atae" hidden></div><p style="margin-top:14px"><button class="btn2" id="atz">Close</button></p>'); $('#atz').onclick = function () { modal(''); };
-    CT.querySelectorAll('[data-ap]').forEach(function (b) {
-      b.onclick = async function () {
-        var note = ''; if (b.dataset.d === 'Rejected') { note = prompt('Reason for rejecting:'); if (!note) return; }
-        b.disabled = true;
-        try { await api('approve', { uid: r.id, date: r.date, kind: b.dataset.ap, outT: b.dataset.o, decision: b.dataset.d, note: note }); modal(''); if (after) await after(); else await refresh(); }
-        catch (e) { b.disabled = false; $('#atae').textContent = e.message; $('#atae').hidden = false; }
-      };
-    });
-  }
-  function csv(rows) {
-    var q = function (v) { return '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"'; }, L = function (p) { return p ? (p.addr ? p.addr + ' ' : '') + '(' + p.lat + ', ' + p.lng + ')' : ''; };
-    var head = ['Date', 'Staff ID', 'Employee Name', 'Designation', 'First IN Time', 'First IN Location', 'Last OUT Time', 'Last OUT Location', 'Approved Movement Records', 'Pending Movements', 'Day Check', 'Movement Details'];
-    var lines = [head.map(q).join(',')].concat(rows.map(function (r) { return [r.date, r.sid, r.name, r.des, r.first ? tm(r.first.t) : '', L(r.first), r.lastOut ? tm(r.lastOut.t) : '', L(r.lastOut), r.total, r.pending, r.day.state === 'full' ? 'Full day' : r.day.state === 'open' ? '' : 'Short ' + hm(r.day.mins) + ' - ' + r.day.state, r.moves.map(function (m, i) { return '[' + m.status + '] #' + (i + 1) + ' OUT ' + tm(m.out.t) + ' ' + L(m.out) + (m.out.reason ? ' [' + m.out.reason + ']' : '') + ' -> IN ' + tm(m.in.t) + ' ' + L(m.in); }).join(' | ')].map(q).join(','); }), ['', q('Powered By : @ Md Tofael Hossain | +880 1754-808001 | +880 1790-514235')]);
-    var a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' })); a.download = 'Attendance_Movement.csv'; document.body.appendChild(a); a.click(); a.remove();
-  }
-})();
+  const cnt = k => moves.filter(m => m.status === k).length;
+  return { first, lastOut, moves, total: cnt('Approved'), pending: cnt('Pending'), rejected: cnt('Rejected'), day, status, punches: ps.length };
+}
+async function geocode(lat, lng) {
+  try {
+    const c = new AbortController(), t = setTimeout(() => c.abort(), 2500);
+    const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=17&lat=${lat}&lon=${lng}`, { signal: c.signal, headers: { 'User-Agent': 'ObeliskGroupPortal/1.0', 'Accept-Language': 'en' } });
+    clearTimeout(t); if (!r.ok) return ''; const j = await r.json(); return String(j.display_name || '').slice(0, 160);
+  } catch (e) { return ''; }
+}
+module.exports = async (req, res) => {
+  const out = (c, o) => { res.statusCode = c; res.setHeader('Content-Type', 'application/json'); res.setHeader('Cache-Control', 'no-store'); res.end(JSON.stringify(o)); };
+  try {
+    if (!A.ok()) return out(500, { error: 'Storage is not connected in Vercel yet.' });
+    if (req.method !== 'POST') return out(405, { error: 'POST only' });
+    const b = typeof req.body === 'string' ? J(req.body) : req.body || {};
+    const admin = A.isAdmin(req), uid = admin ? 'admin' : A.check(req.headers['x-staff'] || '');
+    if (!uid) return out(401, { error: 'Please sign in again.' });
+    const st = await loadStaff(); if (!admin && !st[uid]) return out(403, { error: 'Your account was not found.' });
+    const now = Date.now(), today = dhaka(now), key = d => 'att/' + uid + '/' + d;
+    const rd = async k => { const v = await redis('HGET', 'att', k); return v ? J(v) : { punches: [] }; };
+    if (b.op === 'state') {
+      const r = await rd(key(today)), d = digest(r.punches, r.ap, today, today), ps = r.punches;
+      const dayInfo = d.day;
+      return out(200, { now, date: today, punches: ps, next: d.status === 'in' ? 'OUT' : 'IN', status: d.status, ins: ps.filter(p => p.type === 'IN').length, outs: ps.filter(p => p.type === 'OUT').length, count: ps.length, max: MAXP, day: dayInfo, me: person(st, uid), canTeam: admin || st[uid].role !== 'team' });
+    }
+    if (b.op === 'punch') {
+      const lat = +b.lat, lng = +b.lng;
+      if (!isFinite(lat) || !isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180 || (b.lat === '' || b.lat == null)) return out(400, { error: 'Your location could not be read. Please turn on Location on your device, allow it for this site and try again.' });
+      const r = await rd(key(today)), ps = r.punches, d = digest(ps, r.ap, today, today), want = d.status === 'in' ? 'OUT' : 'IN';
+      if (b.expect != null && +b.expect !== ps.length) return out(409, { error: 'Your record changed on another device. Please check the latest status and try again.' });
+      if (ps.length >= MAXP) return out(400, { error: `You have reached the daily limit of ${MAXP} punches (IN + OUT).` });
+      const p = { type: want, t: now, lat: Math.round(lat * 1e6) / 1e6, lng: Math.round(lng * 1e6) / 1e6, acc: Math.round(+b.acc || 0) };
+      if (want === 'OUT') {
+        const kind = ['end', 'official', 'personal'].includes(b.kind) ? b.kind : 'end', reason = String(b.reason || '').trim().slice(0, 300);
+        if (kind === 'official' && reason.length < 3) return out(400, { error: 'Please write the reason for an official movement or travel.' });
+        p.kind = kind; if (reason) p.reason = reason;
+      }
+      p.addr = await geocode(p.lat, p.lng);
+      ps.push(p); await redis('HSET', 'att', key(today), JSON.stringify({ uid, date: today, punches: ps, ap: r.ap || {} }));
+      return out(200, { ok: true, punch: p, now, next: want === 'IN' ? 'OUT' : 'IN' });
+    }
+    if (b.op === 'records') {
+      const vis = visible(uid, admin, st), from = /^\d{4}-\d{2}-\d{2}$/.test(b.from) ? b.from : today, to = /^\d{4}-\d{2}-\d{2}$/.test(b.to) ? b.to : today;
+      if (from > to) return out(400, { error: 'The From date is after the To date.' });
+      if ((Date.parse(to) - Date.parse(from)) / 864e5 > 400) return out(400, { error: 'Please choose a range of 400 days or less.' });
+      let want = vis; if (b.who === 'me') want = [uid]; else if (b.who && b.who !== 'all') want = vis.includes(b.who) ? [b.who] : [];
+      const days = []; for (let t = Date.parse(from); t <= Date.parse(to); t += 864e5) days.push(new Date(t).toISOString().slice(0, 10));
+      const keys = []; want.forEach(u => days.forEach(d => keys.push('att/' + u + '/' + d)));
+      const rows = [];
+      for (let i = 0; i < keys.length; i += 200) {
+        const part = keys.slice(i, i + 200), vals = part.length ? await redis('HMGET', 'att', ...part) : [];
+        vals.forEach((v, j) => { if (!v) return; const [, u, d] = part[j].split('/'), r = J(v), g = digest(r.punches, r.ap, d, today); rows.push({ date: d, ...person(st, u), first: g.first, lastOut: g.lastOut, moves: g.moves, total: g.total, pending: g.pending, rejected: g.rejected, day: g.day, status: g.status, punches: r.punches, canApprove: canApprove(uid, admin, u, st) }); });
+      }
+      rows.sort((a, b) => b.date.localeCompare(a.date) || a.name.localeCompare(b.name));
+      return out(200, { now, from, to, rows, people: vis.map(u => person(st, u)) });
+    }
+    if (b.op === 'approve') {
+      const tu = String(b.uid || ''), d = String(b.date || ''); if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || (tu !== 'admin' && !st[tu])) return out(400, { error: 'Record not found.' });
+      if (!canApprove(uid, admin, tu, st)) return out(403, { error: 'You are not an approver for this employee.' });
+      const dec = b.decision === 'Rejected' ? 'Rejected' : 'Approved', note = String(b.note || '').trim().slice(0, 300);
+      const k = 'att/' + tu + '/' + d, r = await rd(k); if (!r.punches.length) return out(404, { error: 'Record not found.' }); r.ap = r.ap || {};
+      const g = digest(r.punches, r.ap, d, today), who = admin ? 'Admin' : st[uid].name;
+      if (dec === 'Rejected' && !note) return out(400, { error: 'Please write a short reason when rejecting.' });
+      if (b.kind === 'move') { const m = g.moves.find(x => x.out.t === +b.outT); if (!m) return out(404, { error: 'Movement not found.' }); r.ap['m' + m.out.t] = { status: dec, by: who, byId: uid, at: now, note }; }
+      else if (b.kind === 'day') { if (!['pending', 'rejected', 'approved'].includes(g.day.state) && g.day.state !== 'full') return out(400, { error: 'This day is not ready for approval yet.' }); if (g.day.state === 'full') return out(400, { error: 'This day is already 8 hours or more; no approval needed.' }); r.ap.day = { status: dec, by: who, byId: uid, at: now, note, lastT: g.lastOut ? g.lastOut.t : 0 }; }
+      else return out(400, { error: 'Unknown approval type.' });
+      await redis('HSET', 'att', k, JSON.stringify({ uid: tu, date: d, punches: r.punches, ap: r.ap })); return out(200, { ok: true });
+    }
+    if (b.op === 'pending') {
+      const days = Math.min(+b.days || 60, 120), list = visible(uid, admin, st).filter(u => canApprove(uid, admin, u, st)), keys = [];
+      list.forEach(u => { for (let i = 0; i < days; i++) keys.push('att/' + u + '/' + dhaka(now - i * 864e5)); });
+      const rows = [];
+      for (let i = 0; i < keys.length; i += 200) {
+        const part = keys.slice(i, i + 200), vals = await redis('HMGET', 'att', ...part);
+        vals.forEach((v, j) => { if (!v) return; const [, u, d] = part[j].split('/'), r = J(v), g = digest(r.punches, r.ap, d, today); const mv = g.moves.filter(m => m.status === 'Pending'), dayP = g.day.state === 'pending'; if (mv.length || dayP) rows.push({ date: d, ...person(st, u), first: g.first, lastOut: g.lastOut, moves: g.moves, day: g.day, dayPending: dayP, movesPending: mv.length }); });
+      }
+      rows.sort((a, b) => b.date.localeCompare(a.date) || a.name.localeCompare(b.name));
+      return out(200, { now, rows });
+    }
+    return out(400, { error: 'Unknown request.' });
+  } catch (e) { return out(500, { error: String(e.message || e) }); }
+};
+module.exports.digest = digest;
