@@ -10,6 +10,15 @@ async function redis(...cmd) {
   const r = await fetch(URL_, { method: 'POST', headers: { Authorization: 'Bearer ' + TOKEN }, body: JSON.stringify(cmd) });
   const j = await r.json(); if (j.error) throw new Error(j.error); return j.result;
 }
+/* ---- Data safety: automatic snapshots, never re-seed over lost data, admin backup/restore ---- */
+const dayKey = () => new Date(Date.now() + 6 * 3600e3).toISOString().slice(0, 10);
+async function snap(arr, tag) {
+  if (!arr || !arr.length) return null;
+  const key = 'bk:' + new Date().toISOString().replace(/[-:T]/g, '').slice(0, 12) + (tag ? '-' + tag : '');
+  await redis('SET', key, JSON.stringify(arr), 'EX', 60 * 86400);
+  await redis('LPUSH', 'bk:idx', key); await redis('LTRIM', 'bk:idx', 0, 59); return key;
+}
+const toMap = a => { const m = {}; for (let i = 0; i < a.length; i += 2) m[a[i]] = a[i + 1]; return m; };
 module.exports = async (req, res) => {
   const out = (c, o) => { res.statusCode = c; res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(o)); };
   try {
@@ -24,11 +33,17 @@ module.exports = async (req, res) => {
     if (req.method === 'GET') {
       let a = await redis('HGETALL', 'ob');
       if (!a.length) {
-        for (const k in SEED) await redis('HSETNX', 'ob', 'staff/' + k, JSON.stringify(SEED[k]));
+        if (await redis('SET', 'seeded:staff', '1', 'NX')) { // very first run only: load the starter staff list
+          for (const k in SEED) await redis('HSETNX', 'ob', 'staff/' + k, JSON.stringify(SEED[k]));
+        } else { // data existed before but is now empty: restore the newest automatic snapshot instead of starting over
+          let s = await redis('GET', 'bk:latest'); if (!s) { const idx = await redis('LRANGE', 'bk:idx', 0, 0); s = idx && idx[0] ? await redis('GET', idx[0]) : null; }
+          if (s) { const arr = JSON.parse(s); for (let i = 0; i < arr.length; i += 400) await redis('HSET', 'ob', ...arr.slice(i, i + 400)); }
+        }
         a = await redis('HGETALL', 'ob');
-      }
+      } else await redis('SET', 'seeded:staff', '1', 'NX');
       if (await redis('SETNX', 'seeded:posts', '1')) for (const k in SEED_POSTS) await redis('HSETNX', 'ob', 'posts/' + k, JSON.stringify(SEED_POSTS[k]));
       a = await redis('HGETALL', 'ob');
+      try { if (a.length && await redis('SET', 'bk:day:' + dayKey(), '1', 'NX', 'EX', 90000)) await snap(a, 'daily'); } catch (e) {}
       const all = {};
       for (let i = 0; i < a.length; i += 2) { const [c, id] = a[i].split('/'); (all[c] = all[c] || {})[id] = JSON.parse(a[i + 1]); }
       delete all.cred; // password hashes are never sent to browsers
@@ -59,6 +74,26 @@ module.exports = async (req, res) => {
       const total = await redis('INCR', 'visits:total'), today = await redis('INCR', 'visits:' + day);
       await redis('EXPIRE', 'visits:' + day, 60 * 86400);
       return out(200, { total, today });
+    }
+    if (['bklist', 'bkfull', 'bkrestore'].includes(b.op)) {
+      if (!isAdmin) return out(403, { error: 'Only the Admin can do this.' });
+      if (b.op === 'bklist') return out(200, { list: await redis('LRANGE', 'bk:idx', 0, -1) });
+      if (b.op === 'bkfull') {
+        const [ob, lead, att] = await Promise.all(['ob', 'lead', 'att'].map(k => redis('HGETALL', k)));
+        return out(200, { app: 'obelisk-backup', v: 1, at: new Date().toISOString(), ob: toMap(ob), lead: toMap(lead), att: toMap(att) });
+      }
+      let src = null;
+      if (b.key) { const s = await redis('GET', String(b.key)); if (!s) return out(404, { error: 'That backup was not found.' }); src = { ob: toMap(JSON.parse(s)) }; }
+      else if (b.full && b.full.app === 'obelisk-backup') src = b.full;
+      else return out(400, { error: 'This is not an Obelisk backup file.' });
+      await snap(await redis('HGETALL', 'ob'), 'prerestore'); // safety copy of what is there right now
+      const counts = {};
+      for (const h of ['ob', 'lead', 'att']) {
+        const m = src[h] || {}, flat = []; for (const f in m) { if (typeof m[f] === 'string') flat.push(f, m[f]); }
+        for (let i = 0; i < flat.length; i += 400) await redis('HSET', h, ...flat.slice(i, i + 400));
+        counts[h] = flat.length / 2;
+      }
+      return out(200, { restored: counts }); // restore only adds or replaces records; it never deletes anything
     }
     if (b.op === 'img') {
       if (!/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(b.data) || b.data.length > 900000) return out(400, { error: 'Image is too large.' });
@@ -94,6 +129,10 @@ module.exports = async (req, res) => {
       const old = await redis('HGET', 'ob', f); if (!old) return out(404, { error: 'Record not found' });
       await redis('HSET', 'ob', f, JSON.stringify(Object.assign(JSON.parse(old), b.data)));
     }
+    try { // after every change: keep a rolling 'latest' copy; plus one dated snapshot at most every 5 minutes
+      const all = await redis('HGETALL', 'ob'); await redis('SET', 'bk:latest', JSON.stringify(all));
+      if (await redis('SET', 'bk:w', '1', 'NX', 'EX', 300)) await snap(all, 'auto');
+    } catch (e) {}
     out(200, {});
   } catch (e) { out(500, { error: e.message }); }
 };
