@@ -58,6 +58,7 @@ module.exports = async (req, res) => {
       const c = await redis('HGET', 'ob', 'cred/' + id);
       if (!c) return out(404, { error: 'No password has been issued for you yet. Please ask the Admin to issue one.' });
       const cr = JSON.parse(c);
+      try { const so = await redis('HGET', 'ob', 'staff/' + id); if (so && JSON.parse(so).active === false) return out(403, { error: 'Your account is inactive. Please contact the Admin.' }); } catch (e) {}
       if (typeof b.h !== 'string' || b.h !== cr.h) { await redis('INCR', k); await redis('EXPIRE', k, 900); return out(401, { error: 'Incorrect password.' }); }
       await redis('DEL', k);
       return out(200, { tmp: !!cr.tmp, token: AUTH.mint(id) });
@@ -69,6 +70,33 @@ module.exports = async (req, res) => {
       await redis('HSET', 'ob', 'cred/' + id, JSON.stringify({ h: b.h, t: Date.now() }));
       return out(200, {});
     }
+    if (b.op === 'hrget' || b.op === 'hrset') { // private HR details (salary, reviews, correspondence): never part of the public data feed
+      const staffId = isAdmin ? '' : AUTH.check(req.headers['x-staff'] || '');
+      if (!isAdmin && !staffId) return out(401, { error: 'Please sign in again.' });
+      if (b.op === 'hrset') {
+        if (!isAdmin) return out(403, { error: 'Only the Admin can do this.' });
+        const id = String(b.id || ''), d = b.data && typeof b.data === 'object' ? b.data : null;
+        if (!id || !d) return out(400, { error: 'Invalid data.' });
+        const KEYS = ['jd', 'dob', 'sal', 'lr', 'nr', 'ad', 'ec', 'ecp', 'nt', 'corr', 'rev'], clean = {};
+        for (const k of KEYS) if (k in d) clean[k] = d[k];
+        if (JSON.stringify(clean).length > 150000) return out(400, { error: 'Too much data.' });
+        const old = JSON.parse(await redis('HGET', 'hr', id) || '{}');
+        await redis('HSET', 'hr', id, JSON.stringify(Object.assign(old, clean)));
+        try { await redis('SET', 'bk:hr:latest', JSON.stringify(await redis('HGETALL', 'hr'))); } catch (e) {}
+        return out(200, {});
+      }
+      const hr = toMap(await redis('HGETALL', 'hr') || []), hrAll = {};
+      for (const k in hr) { try { hrAll[k] = JSON.parse(hr[k]); } catch (e) {} }
+      if (isAdmin) return out(200, { hr: hrAll });
+      const a = toMap(await redis('HGETALL', 'ob') || []), st = {};
+      for (const k in a) if (k.indexOf('staff/') === 0) { try { st[k.slice(6)] = JSON.parse(a[k]); } catch (e) {} }
+      const me = st[staffId]; if (!me || me.active === false) return out(403, { error: 'Not allowed.' });
+      const direct = Object.keys(st).filter(i => st[i].sup === staffId), ok = new Set(direct);
+      if (me.role === 'md') Object.keys(st).forEach(i => { if (direct.includes(st[i].sup)) ok.add(i); });
+      const res = {};
+      ok.forEach(i => { if (hrAll[i]) { const r = Object.assign({}, hrAll[i]); delete r.sal; delete r.nt; res[i] = r; } });
+      return out(200, { hr: res });
+    }
     if (b.op === 'visit') { // public visitor counter: one count for every visit (page load)
       const day = new Date(Date.now() + 6 * 3600e3).toISOString().slice(0, 10);
       const total = await redis('INCR', 'visits:total'), today = await redis('INCR', 'visits:' + day);
@@ -79,8 +107,8 @@ module.exports = async (req, res) => {
       if (!isAdmin) return out(403, { error: 'Only the Admin can do this.' });
       if (b.op === 'bklist') return out(200, { list: await redis('LRANGE', 'bk:idx', 0, -1) });
       if (b.op === 'bkfull') {
-        const [ob, lead, att] = await Promise.all(['ob', 'lead', 'att'].map(k => redis('HGETALL', k)));
-        return out(200, { app: 'obelisk-backup', v: 1, at: new Date().toISOString(), ob: toMap(ob), lead: toMap(lead), att: toMap(att) });
+        const [ob, lead, att, hr] = await Promise.all(['ob', 'lead', 'att', 'hr'].map(k => redis('HGETALL', k)));
+        return out(200, { app: 'obelisk-backup', v: 1, at: new Date().toISOString(), ob: toMap(ob), lead: toMap(lead), att: toMap(att), hr: toMap(hr || []) });
       }
       let src = null;
       if (b.key) { const s = await redis('GET', String(b.key)); if (!s) return out(404, { error: 'That backup was not found.' }); src = { ob: toMap(JSON.parse(s)) }; }
@@ -88,7 +116,7 @@ module.exports = async (req, res) => {
       else return out(400, { error: 'This is not an Obelisk backup file.' });
       await snap(await redis('HGETALL', 'ob'), 'prerestore'); // safety copy of what is there right now
       const counts = {};
-      for (const h of ['ob', 'lead', 'att']) {
+      for (const h of ['ob', 'lead', 'att', 'hr']) {
         const m = src[h] || {}, flat = []; for (const f in m) { if (typeof m[f] === 'string') flat.push(f, m[f]); }
         for (let i = 0; i < flat.length; i += 400) await redis('HSET', h, ...flat.slice(i, i + 400));
         counts[h] = flat.length / 2;
