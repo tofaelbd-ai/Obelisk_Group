@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Team Portal User Guide | Obelisk Group</title>
+<link rel="icon" href="brand/favicon.svg" type="image/svg+xml"><meta name="robots" content="noindex">
+<style>
+:root{--g:#12261b;--gold:#e0b84a}
+*{box-sizing:border-box}body{margin:0;background:#0e1d15;color:#f3efe2;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+header{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;padding:12px clamp(12px,4vw,40px);background:#12261bf2;backdrop-filter:blur(6px);border-bottom:1px solid #e0b84a55}
+header b{letter-spacing:.12em;color:var(--gold)}header span{opacity:.8;font-size:.92rem}
+.act{display:flex;gap:8px;flex-wrap:wrap}
+.act a,.act button{font:inherit;font-weight:700;font-size:.9rem;padding:8px 14px;border-radius:8px;border:1.5px solid var(--gold);background:transparent;color:var(--gold);cursor:pointer;text-decoration:none}
+.act button.dl{background:var(--gold);color:var(--g)}.act a:hover,.act button:hover{opacity:.85}.act button:disabled{opacity:.5;cursor:wait}
+.note{max-width:900px;margin:16px auto 0;padding:0 14px;font-size:.92rem;text-align:center;opacity:.9}
+main{max-width:900px;margin:0 auto;padding:16px 14px 40px}
+main img{display:block;width:100%;height:auto;margin:0 auto 16px;border-radius:6px;background:#fff;box-shadow:0 6px 24px #0008;-webkit-user-drag:none}
+footer{text-align:center;font-size:.72rem;opacity:.55;padding:0 10px 22px}
+</style></head><body>
+<header><div><b>OBELISK GROUP</b> <span>· Team Portal User Guide</span></div>
+<div class="act"><a href="index.html#portal">← Back to Team Portal</a><button class="dl" id="dl" disabled>⬇ Download PDF</button></div></header>
+<p class="note" id="nt">Loading the guide…</p>
+<main id="pg"></main>
+<footer>Powered By : @ Md Tofael Hossain | +880 1754-808001 | +880 1790-514235</footer>
+<script>
+(function(){
+  var nt=document.getElementById('nt'),pg=document.getElementById('pg'),dl=document.getElementById('dl');
+  function hdr(){try{var me=sessionStorage.getItem('ob_me');if(me==='admin'){var a=sessionStorage.getItem('ob_admin');return a?{'x-admin':encodeURIComponent(a)}:null}var t=sessionStorage.getItem('ob_stok');return t&&me?{'x-staff':t}:null}catch(e){return null}}
+  var h=hdr();
+  if(!h){nt.innerHTML='Please sign in to the Team Portal to read the User Guide. <a style="color:#e0b84a" href="index.html#portal">Go to Team Portal</a>';return}
+  fetch('/api/guide?n=1',{headers:h,cache:'no-store'}).then(function(r){if(!r.ok)throw r.status;return r.json()}).then(function(j){
+    nt.textContent='Read the guide below. Use “Download PDF” at the top to save a copy.';dl.disabled=false;
+    var chain=Promise.resolve();
+    for(var i=1;i<=j.pages;i++)(function(i){chain=chain.then(function(){return fetch('/api/guide?p='+i,{headers:h,cache:'no-store'}).then(function(r){if(!r.ok)throw r.status;return r.blob()}).then(function(b){var im=new Image();im.alt='User Guide page '+i;im.src=URL.createObjectURL(b);pg.appendChild(im)})})})(i);
+    return chain;
+  }).catch(function(e){nt.innerHTML=(e===401?'Your session has expired. ':'The guide could not be loaded. ')+'<a style="color:#e0b84a" href="index.html#portal">Sign in to the Team Portal again</a>.'});
+  dl.onclick=function(){dl.disabled=true;fetch('/api/guide',{headers:h,cache:'no-store'}).then(function(r){if(!r.ok)throw r.status;return r.blob()}).then(function(b){var u=URL.createObjectURL(b),a=document.createElement('a');a.href=u;a.download='Obelisk_Team_Portal_User_Guide.pdf';document.body.appendChild(a);a.click();a.remove();setTimeout(function(){URL.revokeObjectURL(u)},4000)}).catch(function(){nt.textContent='Download failed. Please sign in again and retry.'}).then(function(){dl.disabled=false})};
+})();
+</script></body></html>
