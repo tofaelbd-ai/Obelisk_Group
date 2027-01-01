@@ -19,6 +19,7 @@ async function snap(arr, tag) {
   await redis('LPUSH', 'bk:idx', key); await redis('LTRIM', 'bk:idx', 0, 59); return key;
 }
 const toMap = a => { const m = {}; for (let i = 0; i < a.length; i += 2) m[a[i]] = a[i + 1]; return m; };
+const SELF = ['jd', 'dob', 'sal', 'lr', 'inc', 'nr', 'ad', 'ec', 'ecp', 'ach', 'plan'], LONG = ['ach', 'plan'];
 module.exports = async (req, res) => {
   const out = (c, o) => { res.statusCode = c; res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(o)); };
   try {
@@ -70,6 +71,22 @@ module.exports = async (req, res) => {
       await redis('HSET', 'ob', 'cred/' + id, JSON.stringify({ h: b.h, t: Date.now() }));
       return out(200, {});
     }
+    if (b.op === 'hrself') { // a staff member keeps their own personal and salary details up to date
+      const uid = AUTH.check(req.headers['x-staff'] || '');
+      if (!uid) return out(401, { error: 'Please sign in again.' });
+      const so = await redis('HGET', 'ob', 'staff/' + uid); if (!so || JSON.parse(so).active === false) return out(403, { error: 'Not allowed.' });
+      const d = b.data && typeof b.data === 'object' ? b.data : null; if (!d) return out(400, { error: 'Invalid data.' });
+      const clean = {};
+      for (const k of SELF) if (k in d) {
+        const v = d[k];
+        if (k === 'sal' || k === 'inc') { if (v !== '' && !(typeof v === 'number' && isFinite(v) && v >= 0)) return out(400, { error: 'Salary and increment must be numbers.' }); clean[k] = v; }
+        else clean[k] = String(v == null ? '' : v).slice(0, LONG.includes(k) ? 5000 : 300);
+      }
+      const old = JSON.parse(await redis('HGET', 'hr', uid) || '{}');
+      await redis('HSET', 'hr', uid, JSON.stringify(Object.assign(old, clean)));
+      try { await redis('SET', 'bk:hr:latest', JSON.stringify(await redis('HGETALL', 'hr'))); } catch (e) {}
+      return out(200, {});
+    }
     if (b.op === 'hrremark') { // a supervisor (or the admin) adds a permanent remark about a person in their team
       const staffId = isAdmin ? 'admin' : AUTH.check(req.headers['x-staff'] || '');
       if (!staffId) return out(401, { error: 'Please sign in again.' });
@@ -99,7 +116,7 @@ module.exports = async (req, res) => {
         if (!isAdmin) return out(403, { error: 'Only the Admin can do this.' });
         const id = String(b.id || ''), d = b.data && typeof b.data === 'object' ? b.data : null;
         if (!id || !d) return out(400, { error: 'Invalid data.' });
-        const KEYS = ['jd', 'dob', 'sal', 'lr', 'nr', 'ad', 'ec', 'ecp', 'nt', 'corr', 'rev', 'rem'], clean = {};
+        const KEYS = ['jd', 'dob', 'sal', 'lr', 'nr', 'ad', 'ec', 'ecp', 'nt', 'corr', 'rev', 'rem', 'inc'], clean = {};
         for (const k of KEYS) if (k in d) clean[k] = d[k];
         if (JSON.stringify(clean).length > 150000) return out(400, { error: 'Too much data.' });
         const old = JSON.parse(await redis('HGET', 'hr', id) || '{}');
@@ -116,7 +133,8 @@ module.exports = async (req, res) => {
       const direct = Object.keys(st).filter(i => st[i].sup === staffId), ok = new Set(direct);
       if (me.role === 'md') Object.keys(st).forEach(i => { if (direct.includes(st[i].sup)) ok.add(i); });
       const res = {};
-      ok.forEach(i => { if (hrAll[i]) { const r = Object.assign({}, hrAll[i]); delete r.sal; delete r.nt; res[i] = r; } });
+      ok.forEach(i => { if (hrAll[i]) { const r = Object.assign({}, hrAll[i]); delete r.sal; delete r.nt; delete r.inc; res[i] = r; } });
+      if (hrAll[staffId]) { const r = {}; SELF.forEach(k => { if (k in hrAll[staffId]) r[k] = hrAll[staffId][k]; }); res[staffId] = r; } // own details only: no notes, remarks or reviews
       return out(200, { hr: res });
     }
     if (b.op === 'visit') { // public visitor counter: one count for every visit (page load)
@@ -151,6 +169,13 @@ module.exports = async (req, res) => {
       await redis('SET', 'img:' + id, b.data); return out(200, { id });
     }
     if (!OPEN.includes(b.col) && !(isAdmin && ADMIN.includes(b.col))) return out(403, { error: 'Only the Admin can do this.' });
+    if (b.col === 'prof' && !isAdmin) { // a person may change only their own contact details, never the designation
+      const uid = AUTH.check(req.headers['x-staff'] || '');
+      if (!uid || uid !== b.id || b.op === 'delete') return out(403, { error: 'You can edit only your own profile.' });
+      const src = b.data && typeof b.data === 'object' ? b.data : {}, clean = {};
+      for (const k of ['name', 'email', 'ph', 'pic', 'g']) if (k in src) clean[k] = String(src[k] == null ? '' : src[k]).slice(0, 400);
+      b.data = clean;
+    }
     const f = b.col + '/' + b.id;
     if (b.col === 'staff' && b.op !== 'delete') {
       const a = await redis('HGETALL', 'ob'), norm = v => String(v || '').trim().toLowerCase();

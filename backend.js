@@ -3,7 +3,7 @@
   var token = function () { try { return sessionStorage.getItem('ob_admin') || ''; } catch (e) { return ''; } };
   var rid = function () { return Date.now().toString(36) + Math.random().toString(36).slice(2, 8); };
   async function call(body, pw) {
-    var r = await fetch('/api/data', body ? { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-admin': encodeURIComponent(pw || token()) }, body: JSON.stringify(body) } : { cache: 'no-store' });
+    var r = await fetch('/api/data', body ? { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-admin': encodeURIComponent(pw || token()), 'x-staff': (function () { try { return sessionStorage.getItem('ob_stok') || ''; } catch (e) { return ''; } })() }, body: JSON.stringify(body) } : { cache: 'no-store' });
     var j = await r.json().catch(function () { return {}; });
     var bar = document.getElementById('dberr');
     if (!body && !r.ok) { if (!bar) { bar = document.createElement('div'); bar.id = 'dberr'; bar.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:9999;background:#c22;color:#fff;padding:10px;text-align:center'; document.body.appendChild(bar); } bar.textContent = 'Central database unavailable: ' + (j.error || r.status) + ' Nothing can be saved.'; } else if (!body && bar) bar.remove();
