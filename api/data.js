@@ -70,6 +70,28 @@ module.exports = async (req, res) => {
       await redis('HSET', 'ob', 'cred/' + id, JSON.stringify({ h: b.h, t: Date.now() }));
       return out(200, {});
     }
+    if (b.op === 'hrremark') { // a supervisor (or the admin) adds a permanent remark about a person in their team
+      const staffId = isAdmin ? 'admin' : AUTH.check(req.headers['x-staff'] || '');
+      if (!staffId) return out(401, { error: 'Please sign in again.' });
+      const id = String(b.id || ''), tx = String(b.tx || '').trim().slice(0, 4000);
+      if (!id || !tx) return out(400, { error: 'Please write the remark.' });
+      const a = toMap(await redis('HGETALL', 'ob') || []), st = {};
+      for (const k in a) if (k.indexOf('staff/') === 0) { try { st[k.slice(6)] = JSON.parse(a[k]); } catch (e) {} }
+      if (!st[id]) return out(404, { error: 'Staff member not found.' });
+      let by = 'Admin';
+      if (!isAdmin) {
+        const me = st[staffId]; if (!me || me.active === false) return out(403, { error: 'Not allowed.' });
+        const direct = Object.keys(st).filter(i => st[i].sup === staffId), ok = new Set(direct);
+        if (me.role === 'md') Object.keys(st).forEach(i => { if (direct.includes(st[i].sup)) ok.add(i); });
+        if (!ok.has(id)) return out(403, { error: 'You can write remarks only for your own team.' });
+        by = me.name;
+      }
+      const old = JSON.parse(await redis('HGET', 'hr', id) || '{}'), now = Date.now(), entry = { t: now, d: new Date(now + 6 * 3600e3).toISOString().slice(0, 10), by, tx };
+      old.rem = [...(old.rem || []), entry];
+      await redis('HSET', 'hr', id, JSON.stringify(old));
+      try { await redis('SET', 'bk:hr:latest', JSON.stringify(await redis('HGETALL', 'hr'))); } catch (e) {}
+      return out(200, { entry });
+    }
     if (b.op === 'hrget' || b.op === 'hrset') { // private HR details (salary, reviews, correspondence): never part of the public data feed
       const staffId = isAdmin ? '' : AUTH.check(req.headers['x-staff'] || '');
       if (!isAdmin && !staffId) return out(401, { error: 'Please sign in again.' });
@@ -77,7 +99,7 @@ module.exports = async (req, res) => {
         if (!isAdmin) return out(403, { error: 'Only the Admin can do this.' });
         const id = String(b.id || ''), d = b.data && typeof b.data === 'object' ? b.data : null;
         if (!id || !d) return out(400, { error: 'Invalid data.' });
-        const KEYS = ['jd', 'dob', 'sal', 'lr', 'nr', 'ad', 'ec', 'ecp', 'nt', 'corr', 'rev'], clean = {};
+        const KEYS = ['jd', 'dob', 'sal', 'lr', 'nr', 'ad', 'ec', 'ecp', 'nt', 'corr', 'rev', 'rem'], clean = {};
         for (const k of KEYS) if (k in d) clean[k] = d[k];
         if (JSON.stringify(clean).length > 150000) return out(400, { error: 'Too much data.' });
         const old = JSON.parse(await redis('HGET', 'hr', id) || '{}');
