@@ -33,7 +33,7 @@ const GOV = {
   '2027-12-25': [['Christmas Day', 'বড়দিন', 'G', 0]]
 };
 const WEEKLY = 2; // Tuesday
-const RULE_FROM = '2027-01-02'; // late rules apply from the day the portal went live
+const RULE_FROM = '2027-01-03'; // late rules start here; 2 Jan 2027 is never counted because the system started at midday
 // Minutes after midnight, Bangladesh time. grace: last IN minute that is not late. cut: after this, late cannot be made up.
 const HOURS = { normal: { start: 570, grace: 585, cut: 630, end: 1110 }, friday: { start: 600, grace: 600, cut: 630, end: 1110 } };
 const wd = d => new Date(d + 'T00:00:00Z').getUTCDay();
