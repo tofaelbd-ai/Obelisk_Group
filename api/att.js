@@ -1,5 +1,5 @@
 // Attendance & Movement API. Time always comes from this server (never from the user's device).
-const A = require('./_auth.js'), redis = A.redis, J = JSON.parse;
+const A = require('./_auth.js'), C = require('./_cal.js'), redis = A.redis, J = JSON.parse;
 const MAXP = 10, MINMINS = 8 * 60;
 const dhaka = ms => new Date(ms + 6 * 3600e3).toISOString().slice(0, 10);
 async function loadStaff() {
@@ -25,7 +25,7 @@ function canApprove(viewer, admin, target, st) {
   return st[viewer].role === 'md' || chain(target, st).includes(viewer);
 }
 // First IN = attendance IN, last OUT = attendance OUT, every OUT that is followed by an IN = one movement record.
-function digest(punches, ap, date, today) {
+function digest(punches, ap, date, today, now, ov) {
   ap = ap || {};
   const ps = punches || [], first = ps.find(p => p.type === 'IN') || null, lastP = ps[ps.length - 1] || null;
   const lastOut = lastP && lastP.type === 'OUT' ? lastP : null, moves = [];
@@ -42,8 +42,10 @@ function digest(punches, ap, date, today) {
       else day.state = a ? (a.status === 'Approved' ? 'approved' : 'rejected') : 'pending', Object.assign(day, a ? { by: a.by, at: a.at, note: a.note || '' } : {});
     }
   }
+  const tm = C.timing(first, lastOut, date, today, now || Date.now(), ov, ap);
+  if (tm && tm.state === 'off') day = { state: 'off', mins: first && lastOut ? Math.round((lastOut.t - first.t) / 60000) : 0 }; // work on a holiday: the 8-hour check does not apply
   const cnt = k => moves.filter(m => m.status === k).length;
-  return { first, lastOut, moves, total: cnt('Approved'), pending: cnt('Pending'), rejected: cnt('Rejected'), day, status, punches: ps.length };
+  return { first, lastOut, moves, total: cnt('Approved'), pending: cnt('Pending'), rejected: cnt('Rejected'), day, tm, status, punches: ps.length };
 }
 async function geocode(lat, lng) {
   try {
@@ -63,10 +65,11 @@ module.exports = async (req, res) => {
     const st = await loadStaff(); if (!admin && !st[uid]) return out(403, { error: 'Your account was not found.' });
     const now = Date.now(), today = dhaka(now), key = d => 'att/' + uid + '/' + d;
     const rd = async k => { const v = await redis('HGET', 'att', k); return v ? J(v) : { punches: [] }; };
+    const ov = await C.load();
     if (b.op === 'state') {
-      const r = await rd(key(today)), d = digest(r.punches, r.ap, today, today), ps = r.punches;
-      const dayInfo = d.day;
-      return out(200, { now, date: today, punches: ps, next: d.status === 'in' ? 'OUT' : 'IN', status: d.status, ins: ps.filter(p => p.type === 'IN').length, outs: ps.filter(p => p.type === 'OUT').length, count: ps.length, max: MAXP, day: dayInfo, me: person(st, uid), canTeam: admin || st[uid].role !== 'team' });
+      const r = await rd(key(today)), d = digest(r.punches, r.ap, today, today, now, ov), ps = r.punches;
+      const dayInfo = d.day, di = C.dayInfo(today, ov);
+      return out(200, { now, date: today, punches: ps, next: d.status === 'in' ? 'OUT' : 'IN', status: d.status, ins: ps.filter(p => p.type === 'IN').length, outs: ps.filter(p => p.type === 'OUT').length, count: ps.length, max: MAXP, day: dayInfo, tm: d.tm, office: { off: di.off, name: di.name, ...C.hours(today) }, me: person(st, uid), canTeam: admin || st[uid].role !== 'team' });
     }
     if (b.op === 'punch') {
       const lat = +b.lat, lng = +b.lng;
@@ -94,7 +97,7 @@ module.exports = async (req, res) => {
       const rows = [];
       for (let i = 0; i < keys.length; i += 200) {
         const part = keys.slice(i, i + 200), vals = part.length ? await redis('HMGET', 'att', ...part) : [];
-        vals.forEach((v, j) => { if (!v) return; const [, u, d] = part[j].split('/'), r = J(v), g = digest(r.punches, r.ap, d, today); rows.push({ date: d, ...person(st, u), first: g.first, lastOut: g.lastOut, moves: g.moves, total: g.total, pending: g.pending, rejected: g.rejected, day: g.day, status: g.status, punches: r.punches, canApprove: canApprove(uid, admin, u, st) }); });
+        vals.forEach((v, j) => { if (!v) return; const [, u, d] = part[j].split('/'), r = J(v), g = digest(r.punches, r.ap, d, today, now, ov); rows.push({ date: d, ...person(st, u), first: g.first, lastOut: g.lastOut, tm: g.tm, moves: g.moves, total: g.total, pending: g.pending, rejected: g.rejected, day: g.day, status: g.status, punches: r.punches, canApprove: canApprove(uid, admin, u, st) }); });
       }
       rows.sort((a, b) => b.date.localeCompare(a.date) || a.name.localeCompare(b.name));
       return out(200, { now, from, to, rows, people: vis.map(u => person(st, u)) });
@@ -104,10 +107,11 @@ module.exports = async (req, res) => {
       if (!canApprove(uid, admin, tu, st)) return out(403, { error: 'You are not an approver for this employee.' });
       const dec = b.decision === 'Rejected' ? 'Rejected' : 'Approved', note = String(b.note || '').trim().slice(0, 300);
       const k = 'att/' + tu + '/' + d, r = await rd(k); if (!r.punches.length) return out(404, { error: 'Record not found.' }); r.ap = r.ap || {};
-      const g = digest(r.punches, r.ap, d, today), who = admin ? 'Admin' : st[uid].name;
-      if (dec === 'Rejected' && !note) return out(400, { error: 'Please write a short reason when rejecting.' });
+      const g = digest(r.punches, r.ap, d, today, now, ov), who = admin ? 'Admin' : st[uid].name;
+      if (b.kind === 'late' ? dec === 'Approved' && !note : dec === 'Rejected' && !note) return out(400, { error: b.kind === 'late' ? 'Please write the reason for removing it from the late count.' : 'Please write a short reason when rejecting.' });
       if (b.kind === 'move') { const m = g.moves.find(x => x.out.t === +b.outT); if (!m) return out(404, { error: 'Movement not found.' }); r.ap['m' + m.out.t] = { status: dec, by: who, byId: uid, at: now, note }; }
       else if (b.kind === 'day') { if (!['pending', 'rejected', 'approved'].includes(g.day.state) && g.day.state !== 'full') return out(400, { error: 'This day is not ready for approval yet.' }); if (g.day.state === 'full') return out(400, { error: 'This day is already 8 hours or more; no approval needed.' }); r.ap.day = { status: dec, by: who, byId: uid, at: now, note, lastT: g.lastOut ? g.lastOut.t : 0 }; }
+      else if (b.kind === 'late') { if (!g.tm || !['late', 'early', 'noout', 'waived'].includes(g.tm.state)) return out(400, { error: 'There is no late or early-leave record on this day.' }); r.ap.late = { status: dec, by: who, byId: uid, at: now, note }; }
       else return out(400, { error: 'Unknown approval type.' });
       await redis('HSET', 'att', k, JSON.stringify({ uid: tu, date: d, punches: r.punches, ap: r.ap })); return out(200, { ok: true });
     }
@@ -117,7 +121,7 @@ module.exports = async (req, res) => {
       const rows = [];
       for (let i = 0; i < keys.length; i += 200) {
         const part = keys.slice(i, i + 200), vals = await redis('HMGET', 'att', ...part);
-        vals.forEach((v, j) => { if (!v) return; const [, u, d] = part[j].split('/'), r = J(v), g = digest(r.punches, r.ap, d, today); const mv = g.moves.filter(m => m.status === 'Pending'), dayP = g.day.state === 'pending'; if (mv.length || dayP) rows.push({ date: d, ...person(st, u), first: g.first, lastOut: g.lastOut, moves: g.moves, day: g.day, dayPending: dayP, movesPending: mv.length }); });
+        vals.forEach((v, j) => { if (!v) return; const [, u, d] = part[j].split('/'), r = J(v), g = digest(r.punches, r.ap, d, today, now, ov); const mv = g.moves.filter(m => m.status === 'Pending'), dayP = g.day.state === 'pending', lateP = !!g.tm && ['late', 'early', 'noout'].includes(g.tm.state) && !g.tm.kept; if (mv.length || dayP || lateP) rows.push({ date: d, ...person(st, u), first: g.first, lastOut: g.lastOut, moves: g.moves, day: g.day, tm: g.tm, latePending: lateP, dayPending: dayP, movesPending: mv.length }); });
       }
       rows.sort((a, b) => b.date.localeCompare(a.date) || a.name.localeCompare(b.name));
       return out(200, { now, rows });
