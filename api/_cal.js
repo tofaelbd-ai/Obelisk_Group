@@ -34,7 +34,7 @@ const GOV = {
 };
 const WEEKLY = 2; // Tuesday
 const RULE_FROM = '2027-01-03'; // late rules start here; 2 Jan 2027 is never counted because the system started at midday
-// Minutes after midnight, Bangladesh time. grace: last IN minute that is not late. cut: after this, late cannot be made up.
+// Minutes after midnight, Bangladesh time. grace: last IN minute that is not late. cut: an IN after this needs the supervisor's approval; it counts as late until approved.
 const HOURS = { normal: { start: 570, grace: 585, cut: 630, end: 1110 }, friday: { start: 600, grace: 600, cut: 630, end: 1110 } };
 const wd = d => new Date(d + 'T00:00:00Z').getUTCDay();
 const hours = d => wd(d) === 5 ? HOURS.friday : HOURS.normal;

@@ -108,7 +108,8 @@ module.exports = async (req, res) => {
       const dec = b.decision === 'Rejected' ? 'Rejected' : 'Approved', note = String(b.note || '').trim().slice(0, 300);
       const k = 'att/' + tu + '/' + d, r = await rd(k); if (!r.punches.length) return out(404, { error: 'Record not found.' }); r.ap = r.ap || {};
       const g = digest(r.punches, r.ap, d, today, now, ov), who = admin ? 'Admin' : st[uid].name;
-      if (b.kind === 'late' ? dec === 'Approved' && !note : dec === 'Rejected' && !note) return out(400, { error: b.kind === 'late' ? 'Please write the reason for removing it from the late count.' : 'Please write a short reason when rejecting.' });
+      const aft = b.kind === 'late' && g.tm && g.tm.why === 'after'; // arrival after 10:30: a normal approve / reject
+      if (b.kind === 'late' && !aft ? dec === 'Approved' && !note : dec === 'Rejected' && !note) return out(400, { error: b.kind === 'late' && !aft ? 'Please write the reason for removing it from the late count.' : 'Please write a short reason when rejecting.' });
       if (b.kind === 'move') { const m = g.moves.find(x => x.out.t === +b.outT); if (!m) return out(404, { error: 'Movement not found.' }); r.ap['m' + m.out.t] = { status: dec, by: who, byId: uid, at: now, note }; }
       else if (b.kind === 'day') { if (!['pending', 'rejected', 'approved'].includes(g.day.state) && g.day.state !== 'full') return out(400, { error: 'This day is not ready for approval yet.' }); if (g.day.state === 'full') return out(400, { error: 'This day is already 8 hours or more; no approval needed.' }); r.ap.day = { status: dec, by: who, byId: uid, at: now, note, lastT: g.lastOut ? g.lastOut.t : 0 }; }
       else if (b.kind === 'late') { if (!g.tm || !['late', 'early', 'noout', 'waived'].includes(g.tm.state)) return out(400, { error: 'There is no late or early-leave record on this day.' }); r.ap.late = { status: dec, by: who, byId: uid, at: now, note }; }
