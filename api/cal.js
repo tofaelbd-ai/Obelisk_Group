@@ -1,4 +1,4 @@
-// Administrative calendar API: Admin only. Government holidays are suggestions; the Admin decides which ones Obelisk takes.
+// Obelisk Calendar API. Every signed-in staff member can view it; only the Admin can change it. Government holidays are suggestions; the Admin decides which ones Obelisk takes.
 const A = require('./_auth.js'), C = require('./_cal.js');
 const isDate = d => /^\d{4}-\d{2}-\d{2}$/.test(d) && !isNaN(Date.parse(d)) && new Date(d).toISOString().slice(0, 10) === d;
 module.exports = async (req, res) => {
@@ -6,9 +6,19 @@ module.exports = async (req, res) => {
   try {
     if (!A.ok()) return out(500, { error: 'Storage is not connected in Vercel yet.' });
     if (req.method !== 'POST') return out(405, { error: 'POST only' });
-    if (!A.isAdmin(req)) return out(403, { error: 'Only the Admin can open the office calendar.' });
-    const b = typeof req.body === 'string' ? JSON.parse(req.body) : req.body || {}, days = await C.load();
-    const today = new Date(Date.now() + 6 * 3600e3).toISOString().slice(0, 10);
+    const admin = A.isAdmin(req), uid = admin ? 'admin' : A.check(req.headers['x-staff'] || '');
+    if (!uid) return out(401, { error: 'Please sign in again.' });
+    const b = typeof req.body === 'string' ? JSON.parse(req.body) : req.body || {};
+    if (!admin) {
+      if (b.op !== 'get') return out(403, { error: 'Only the Admin can change the calendar.' });
+      const s = await A.redis('HGET', 'ob', 'staff/' + uid); if (!s || JSON.parse(s).active === false) return out(403, { error: 'Your account is not active.' });
+    }
+    const days = await C.load(), today = new Date(Date.now() + 6 * 3600e3).toISOString().slice(0, 10);
+    if (!admin) { // staff see only the confirmed calendar: no undecided or refused government holidays
+      const gov = {}, d2 = {};
+      for (const d in days) { const o = days[d]; if (o.gov === 'allow' && C.GOV[d] && !o.day) { gov[d] = C.GOV[d]; d2[d] = { gov: 'allow' }; } else if (o.day) d2[d] = { day: o.day, name: o.name || '' }; }
+      return out(200, { today, gov, days: d2, weekly: C.WEEKLY, hours: C.HOURS });
+    }
     const reply = () => out(200, { today, gov: C.GOV, days, weekly: C.WEEKLY, hours: C.HOURS });
     if (b.op === 'get') return reply();
     const put = (d, p) => { const o = Object.assign({}, days[d], p, { at: Date.now() }); for (const k in o) if (o[k] === '') delete o[k]; if (!o.gov && !o.day) delete days[d]; else days[d] = o; };
