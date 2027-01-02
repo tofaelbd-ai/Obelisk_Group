@@ -143,19 +143,6 @@ module.exports = async (req, res) => {
       await redis('EXPIRE', 'visits:' + day, 60 * 86400);
       return out(200, { total, today });
     }
-    if (b.op === 'golive') { // one-time go-live cleanup: removes ALL tasks, task notifications, attendance and movement. Staff, profiles, HR, leads, website content stay untouched.
-      if (!isAdmin) return out(403, { error: 'Only the Admin can do this.' });
-      const okeys = (await redis('HKEYS', 'ob')).filter(k => k.startsWith('tasks/') || k.startsWith('notes/')), akeys = await redis('HKEYS', 'att');
-      const counts = { tasks: okeys.filter(k => k[0] === 't').length, notes: okeys.filter(k => k[0] === 'n').length, attendance: akeys.length };
-      if (b.dry) return out(200, { counts });
-      if (String(b.confirm || '') !== 'GO LIVE') return out(400, { error: 'Confirmation text did not match.' });
-      const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 12);
-      await snap(await redis('HGETALL', 'ob'), 'prelive'); // safety copy of everything in ob (kept 60 days)
-      const att = akeys.length ? await redis('HGETALL', 'att') : []; if (att.length) await redis('SET', 'bk:att:prelive-' + stamp, JSON.stringify(att), 'EX', 60 * 86400);
-      for (let i = 0; i < okeys.length; i += 200) await redis('HDEL', 'ob', ...okeys.slice(i, i + 200));
-      for (let i = 0; i < akeys.length; i += 200) await redis('HDEL', 'att', ...akeys.slice(i, i + 200));
-      return out(200, { removed: counts });
-    }
     if (['bklist', 'bkfull', 'bkrestore'].includes(b.op)) {
       if (!isAdmin) return out(403, { error: 'Only the Admin can do this.' });
       if (b.op === 'bklist') return out(200, { list: await redis('LRANGE', 'bk:idx', 0, -1) });
